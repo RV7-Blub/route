@@ -1,0 +1,5 @@
+# dataset unduhan server.js (dibuat ulang otomatis)
+.cache/
+node_modules/
+.DS_Store
+Thumbs.db
