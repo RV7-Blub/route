@@ -7,6 +7,21 @@ const $ = s => document.querySelector(s);
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const HOUR = 3.6e6;
 
+/* ---------------- Setelan tampilan ---------------- */
+const SETTINGS_KEY = 'route-settings';
+const SETTINGS_DEFAULT = { theme: 'light', accent: 'sky', size: 'md', unit: 'c', clouds: true, grid: true, atmosphere: true, rotate: true };
+const ACCENTS = {
+  sky: { primary: '#0284c7', sky: '#38bdf8' }, teal: { primary: '#0d9488', sky: '#2dd4bf' }, violet: { primary: '#7c3aed', sky: '#a78bfa' },
+  amber: { primary: '#d97706', sky: '#fbbf24' }, rose: { primary: '#e11d48', sky: '#fb7185' }, slate: { primary: '#475569', sky: '#94a3b8' },
+};
+let settings = { ...SETTINGS_DEFAULT };
+try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}')); } catch {}
+const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+const isDark = () => settings.theme === 'dark' || (settings.theme === 'system' && darkQuery.matches);
+// warna globe & jalur yang mengikuti tema (dibaca oleh fungsi warna globe)
+const THEME = { primary: '#0284c7', sky: '#38bdf8', ship: '#1e5b8a', land: 'rgba(255,255,255,0.96)', cloud: 1 };
+const fmtTemp = c => settings.unit === 'f' ? `${Math.round(c * 9 / 5 + 32)}°F` : `${Math.round(c)}°C`;
+
 /* ---------------- Ikon SVG ---------------- */
 const ICON = {
   plane: '<svg viewBox="0 0 24 24"><path d="M12 1.5c.8 0 1.4 1.2 1.4 2.6v5.2l8.1 4.6v2.2l-8.1-2.5v4.6l2.4 1.8v1.8L12 20.6l-3.8 1.2V20l2.4-1.8v-4.6l-8.1 2.5v-2.2l8.1-4.6V4.1c0-1.4.6-2.6 1.4-2.6z"/></svg>',
@@ -110,7 +125,7 @@ const cities = CITIES.map(c => {
 });
 
 /* ---------------- State ---------------- */
-const state = { mode: 'overview', selected: null, rotate: !reduceMotion, live: null, wxAt: null, filter: null, countries: null, countriesAt: 0 };
+const state = { mode: 'overview', selected: null, rotate: !reduceMotion && settings.rotate, wxCountries: null, live: null, wxAt: null, filter: null, countries: null, countriesAt: 0 };
 
 const MODES = {
   overview: { eyebrow: 'Monitor transportasi global', title: 'Rute dunia, dalam satu globe.', lede: 'Perwakilan pesawat, kapal, dan cuaca hari ini. Pilih menu untuk fokus ke satu jenis.', pov: { lat: 18, lng: 70, altitude: 1.85 }, cloud: 0.7 },
@@ -141,11 +156,11 @@ const globe = new Globe($('#globe'), { animateIn: !reduceMotion })
   // titik live OpenSky
   .pointLat('lat').pointLng('lng')
   .pointAltitude(0.007)
-  .pointRadius(0.38).pointColor(() => 'rgba(2,132,199,0.72)').pointResolution(4).pointsMerge(true)
+  .pointRadius(0.38).pointColor(() => rgba(THEME.primary, 0.72)).pointResolution(4).pointsMerge(true)
   .pointsTransitionDuration(0)
   // rute pesawat live per negara (asal → tujuan)
   .arcStartLat(d => d.a[0]).arcStartLng(d => d.a[1]).arcEndLat(d => d.b[0]).arcEndLng(d => d.b[1])
-  .arcColor(d => d.sel ? ['rgba(14,165,233,1)', 'rgba(3,105,161,1)'] : d.col)
+  .arcColor(d => d.sel ? [rgba(THEME.sky, 1), rgba(THEME.primary, 1)] : d.col)
   .arcStroke(d => d.sel ? 0.7 : null)
   .arcAltitudeAutoScale(0.32)
   .arcsTransitionDuration(0)
@@ -169,7 +184,7 @@ fetch('https://cdn.jsdelivr.net/npm/globe.gl@2.46.2/example/datasets/ne_110m_adm
   .then(geo => {
     globe.hexPolygonsData(geo.features)
       .hexPolygonResolution(3).hexPolygonMargin(0.15).hexPolygonAltitude(0.003)
-      .hexPolygonColor(() => 'rgba(255,255,255,0.96)');
+      .hexPolygonColor(() => THEME.land);
   })
   .catch(() => globe.globeImageUrl('https://cdn.jsdelivr.net/npm/three-globe@2.45.2/example/img/earth-day.jpg'))
   .finally(() => { $('#globeLoading').hidden = true; });
@@ -244,7 +259,7 @@ function drawPlanes(list, size = planeSize(globe.pointOfView().altitude)) {
     _m.makeBasis(_x.multiplyScalar(size), _dir.multiplyScalar(size), _n);
     _m.setPosition(p.x, p.y, p.z);
     planeMesh.setMatrixAt(i, _m);
-    planeMesh.setColorAt(i, _c.set(x.color || '#0284c7'));
+    planeMesh.setColorAt(i, _c.set(x.color || THEME.primary));
   }
   planeMesh.count = n;
   planeMesh.instanceMatrix.needsUpdate = true;
@@ -254,7 +269,7 @@ function drawPlanes(list, size = planeSize(globe.pointOfView().altitude)) {
 let cloudTarget = cloudMat.opacity;
 (function spin() {
   if (!reduceMotion) clouds.rotation.y += 0.00022;
-  cloudMat.opacity += (cloudTarget - cloudMat.opacity) * 0.06;
+  cloudMat.opacity += (cloudTarget * THEME.cloud - cloudMat.opacity) * 0.06;
   if (planeMesh.visible && planeList.length) {
     const a = globe.pointOfView().altitude;
     if (Math.abs(a - planeAlt) / planeAlt > 0.06) drawPlanes(planeList);
@@ -285,6 +300,17 @@ function makeMarker(d) {
     b.setAttribute('aria-label', `Pesawat ${r.cs}`);
     b.addEventListener('click', e => e.stopPropagation());
     return b;
+  } else if (d.kind === 'region') {
+    b.className = 'mk mk-wx is-compact' + (r.national ? ' is-national' : '');
+    b.innerHTML = `<span class="wx-bubble">${ICON.cloud}</span><span class="mk-tag">${esc(r.name)}</span>`;
+    b.style.setProperty('animation-delay', `${(r.lat * 37 % 4).toFixed(2)}s`);
+    b.setAttribute('aria-label', `Cuaca ${r.name}, ${r.region}`);
+  } else if (d.kind === 'airport') {
+    b.className = 'mk mk-ap';
+    b.innerHTML = `<span class="mk-ico">${ICON.plane}</span><span class="mk-tag">${esc(r.iata || r.icao)}</span>`;
+    b.setAttribute('aria-label', `Cuaca dekat bandara ${r.name}`);
+    b.addEventListener('click', e => { e.stopPropagation(); select(r.regions[0], { fromGlobe: true }); });
+    return b;
   } else if (d.kind === 'ship') {
     b.className = 'mk mk-ship';
     b.innerHTML = `<span class="mk-ico">${ICON.ship}</span><span class="mk-tag">${r.name.replace(/^M[VT] /, '')}</span>`;
@@ -306,7 +332,7 @@ function paintWeatherMarker(c) {
   el.querySelector('.wx-bubble').innerHTML = ICON[d.icon];
   el.querySelector('.wx-bubble').style.animationDelay = `${(c.lat * 37 % 4).toFixed(2)}s`;
   el.querySelector('.mk-tag').textContent = `${c.name} · ${c.idx}`;
-  el.setAttribute('aria-label', `Cuaca ${c.name}: ${d.label}, ${Math.round(c.wx.temperature_2m)} derajat, indeks ${c.idx} ${lv.label}`);
+  el.setAttribute('aria-label', `Cuaca ${c.name}: ${d.label}, ${fmtTemp(c.wx.temperature_2m)}, indeks ${c.idx} ${lv.label}`);
 }
 
 /* ---------------- Layer per mode ---------------- */
@@ -315,15 +341,15 @@ function visible() {
   return {
     flights: m === 'overview' ? flights.filter(f => f.featured) : m === 'flights' ? flights : [],
     ships: m === 'overview' ? ships.filter(s => s.featured) : m === 'ships' ? (state.filter?.type === 'company' ? ships.filter(s => s.company === state.filter.key) : ships) : [],
-    cities: m === 'overview' ? cities.filter(c => c.home) : m === 'weather' ? cities : [],
+    cities: m === 'overview' ? cities.filter(c => c.home) : m === 'weather' && !state.filter ? cities : [],
   };
 }
 
 function pathColor(p) {
   const sel = state.selected;
   const dim = sel && sel !== p.ref;
-  if (p.kind === 'flight') return dim ? 'rgba(56,189,248,0.22)' : ['rgba(56,189,248,0.95)', 'rgba(2,132,199,0.95)'];
-  return dim ? 'rgba(30,91,138,0.2)' : 'rgba(30,91,138,0.9)';
+  if (p.kind === 'flight') return dim ? rgba(THEME.sky, 0.22) : [rgba(THEME.sky, 0.95), rgba(THEME.primary, 0.95)];
+  return dim ? rgba(THEME.ship, 0.2) : rgba(THEME.ship, 0.9);
 }
 function pathStroke(p) {
   const on = state.selected === p.ref;
@@ -332,6 +358,7 @@ function pathStroke(p) {
 
 function renderLayers() {
   if (state.filter?.type === 'country') return renderCountryLayers();
+  if (state.filter?.type === 'wxcountry') return renderWxCountryLayers();
   globe.arcsData([]);
   planeMesh.visible = false; planeList = [];
   const v = visible();
@@ -347,6 +374,17 @@ function refreshMarkerClasses() {
     const el = o.marker.el; if (!el) continue;
     el.classList.toggle('is-selected', state.selected === o);
     el.classList.toggle('is-dim', !!state.selected && state.selected !== o && state.selected.kind === o.kind);
+  }
+  const regions = state.filter?.type === 'wxcountry' ? state.filter.data?.regions || [] : [];
+  const sel = state.selected?.kind === 'region' ? state.selected : null;
+  for (const r of regions) {
+    r.marker.el?.classList.toggle('is-selected', sel === r);
+    r.marker.el?.classList.toggle('is-dim', !!sel && sel !== r);
+    const ap = r.airport;
+    if (ap?.marker?.el) {
+      ap.marker.el.classList.toggle('is-selected', !!sel && sel.airport === ap);
+      ap.marker.el.classList.toggle('is-dim', !!sel && sel.airport !== ap);
+    }
   }
 }
 
@@ -377,6 +415,7 @@ function setMode(mode, { keepHash = false } = {}) {
   updateStageHead();
   resetSearch();
   if (mode === 'flights') loadCountries();
+  if (mode === 'weather') loadWxCountries();
   if (!keepHash) history.replaceState(null, '', HASH[mode] ? '#' + HASH[mode] : location.pathname);
   renderLayers();
   globe.pointOfView(fitPov(M.pov), reduceMotion ? 0 : 1400);
@@ -385,13 +424,13 @@ function setMode(mode, { keepHash = false } = {}) {
 }
 
 function select(obj, { fromGlobe = false } = {}) {
-  const want = obj.kind === 'flight' ? 'flights' : obj.kind === 'ship' ? 'ships' : 'weather';
+  const want = obj.kind === 'flight' ? 'flights' : obj.kind === 'ship' ? 'ships' : 'weather'; // city & region
   if (state.mode !== want) setMode(want);
   openPanel();
   state.selected = obj;
   controls.autoRotate = false;
   const m = obj.marker;
-  globe.pointOfView({ lat: m.lat, lng: m.lng, altitude: obj.kind === 'city' ? 1.3 : 1.5 }, reduceMotion ? 0 : 1100);
+  globe.pointOfView({ lat: m.lat, lng: m.lng, altitude: obj.kind === 'region' ? 0.55 : obj.kind === 'city' ? 1.3 : 1.5 }, reduceMotion ? 0 : 1100);
   globe.pathColor(p => pathColor(p)).pathStroke(p => pathStroke(p));
   refreshMarkerClasses();
   renderPanel();
@@ -426,13 +465,14 @@ function itemCity(c) {
   const d = c.wx ? describeWeather(c.wx.weather_code) : null, lv = c.idx != null ? indexLevel(c.idx) : null;
   return `<li><button type="button" class="item" data-kind="city" data-id="${c.name}" aria-current="${state.selected === c}">
     <span class="ic">${d ? ICON[d.icon] : ICON.cloud}</span>
-    <span><span class="t">${c.name}</span><br><span class="s">${d ? `${d.label} · ${Math.round(c.wx.temperature_2m)}°C` : 'memuat…'}</span></span>
+    <span><span class="t">${c.name}</span><br><span class="s">${d ? `${d.label} · ${fmtTemp(c.wx.temperature_2m)}` : 'memuat…'}</span></span>
     <span class="r">${lv ? `<span class="pill ${lv.key}">${c.idx} ${lv.label}</span>` : '–'}</span></button></li>`;
 }
 
 function renderPanel() {
   if (state.filter?.type === 'country') return renderCountryPanel();
   if (state.filter?.type === 'company') return renderCompanyPanel();
+  if (state.filter?.type === 'wxcountry') return renderWxCountryPanel();
   const m = state.mode;
   const titles = { overview: ['Sorotan', 'Perwakilan rute hari ini. Klik untuk fokus.'], flights: ['Rute pesawat', `${flights.length} rute antarbenua, posisi diperbarui tiap detik.`], ships: ['Rute kapal', `${ships.length} kapal dagang di koridor utama dunia.`], weather: ['Cuaca kota', `${cities.length} kota, diurutkan dari indeks tertinggi.`] };
   $('#panelTitle').textContent = titles[m][0];
@@ -469,6 +509,7 @@ function renderDetail() {
   if (!o) { box.innerHTML = ''; return; }
   const close = `<button type="button" class="dc-close" data-close aria-label="Tutup detail">${ICON.close}</button>`;
   if (o.kind === 'live') { box.innerHTML = liveDetail(o, close); return; }
+  if (o.kind === 'region') { box.innerHTML = regionDetail(o, close); return; }
   if (o.kind === 'flight') {
     const s = flightState(o, Date.now()), A = AIRPORTS[o.from], B = AIRPORTS[o.to];
     box.innerHTML = `<article class="detail-card">
@@ -516,7 +557,7 @@ function renderDetail() {
     const d = describeWeather(o.wx.weather_code), lv = indexLevel(o.idx);
     box.innerHTML = `<article class="detail-card">
       <div class="dc-top"><div><div class="dc-id">${o.name}</div><div class="dc-name">${o.country}</div><div class="dc-meta">${d.label}</div></div>${close}</div>
-      <div class="route-line"><div class="end">${Math.round(o.wx.temperature_2m)}°C<small>suhu udara</small></div><span class="ic" style="color:var(--primary)">${ICON[d.icon]}</span><div class="end">${o.idx}<small>indeks · ${lv.label}</small></div></div>
+      <div class="route-line"><div class="end">${fmtTemp(o.wx.temperature_2m)}<small>suhu udara</small></div><span class="ic" style="color:var(--primary)">${ICON[d.icon]}</span><div class="end">${o.idx}<small>indeks · ${lv.label}</small></div></div>
       <div class="progress" role="progressbar" aria-label="Indeks cuaca" aria-valuenow="${o.idx}" aria-valuemin="0" aria-valuemax="100"><span style="width:${o.idx}%"></span></div>
       <dl class="stats">
         <div><dt>Angin</dt><dd>${Math.round(o.wx.wind_speed_10m)} km/j</dd></div>
@@ -621,6 +662,11 @@ function updateStageHead() {
     title = `Pesawat komersial ${countryLabel(f.key)}.`;
     lede = f.data ? `Menampilkan 90% (${fmtNum(f.data.shown)} dari ${fmtNum(f.data.total)}) pesawat yang sedang terbang beserta rutenya. Klik titik di globe untuk detail.`
       : f.error ? 'Data live tidak bisa diambil.' : 'Mengambil data live…';
+  } else if (f?.type === 'wxcountry') {
+    eb = 'Cuaca · per negara';
+    title = `Cuaca ${regionName(f.key)}.`;
+    lede = f.data ? `${f.data.regions.length} ibukota daerah (provinsi/prefektur/negara bagian) dan bandara komersial terdekatnya. Klik penanda untuk detail.`
+      : f.error ? 'Data cuaca negara ini tidak bisa diambil.' : 'Mengambil daftar ibukota daerah…';
   } else if (f?.type === 'company') {
     const C = COMPANIES[f.key], n = ships.filter(s => s.company === f.key).length;
     eb = 'Rute kapal · per perusahaan';
@@ -635,11 +681,12 @@ function fitView(pts, fallback) {
   let x = 0, y = 0, z = 0;
   for (const p of pts) { const v = vec([p.lat, p.lng]); x += v[0]; y += v[1]; z += v[2]; }
   const spread = Math.hypot(x, y, z) / pts.length, c = ll([x, y, z]);
-  globe.pointOfView(fitPov({ lat: c[0], lng: c[1], altitude: spread > 0.93 ? 1.1 : spread > 0.75 ? 1.6 : 2.2 }), reduceMotion ? 0 : 1300);
+  globe.pointOfView(fitPov({ lat: c[0], lng: c[1], altitude: spread > 0.995 ? 0.7 : spread > 0.98 ? 0.9 : spread > 0.93 ? 1.1 : spread > 0.75 ? 1.6 : 2.2 }), reduceMotion ? 0 : 1300);
 }
 function fitFilter() {
   const f = state.filter;
   if (f?.type === 'country' && f.data) fitView(shownFlights(), MODES.flights.pov);
+  else if (f?.type === 'wxcountry' && f.data) fitView(f.data.regions.map(r => r.marker), MODES.weather.pov);
   else if (f?.type === 'company') fitView(ships.filter(s => s.company === f.key).map(s => s.marker), MODES.ships.pov);
 }
 
@@ -846,22 +893,228 @@ function renderCompanyPanel() {
     <p class="note">Negara & kantor pusat dari data publik perusahaan. Kapal dan posisinya di Route adalah simulasi.</p>`;
 }
 
+/* ----- cuaca per negara: ibukota daerah + bandara terdekat ----- */
+let dnId = null, dnEn = null;
+try { dnId = new Intl.DisplayNames(['id'], { type: 'region' }); dnEn = new Intl.DisplayNames(['en'], { type: 'region' }); } catch {}
+const regionName = cc => { try { return dnId?.of(cc) || cc; } catch { return cc; } };
+const regionNameEn = cc => { try { return dnEn?.of(cc) || cc; } catch { return cc; } };
+const COUNTRY_ALIAS = {
+  US: 'usa us as amerika america', GB: 'uk britain britania england inggris', KR: 'korsel south korea korea', KP: 'korut north korea',
+  AE: 'uae uea emirates dubai', CN: 'cina china rrt tiongkok', NL: 'holland belanda', JP: 'japan nippon jepang', RU: 'russia rusia',
+  DE: 'germany deutschland jerman', CZ: 'czechia ceko', TW: 'taiwan', VN: 'vietnam', PH: 'philippines filipina', SA: 'ksa arab saudi',
+  NZ: 'new zealand selandia baru', ZA: 'south africa afrika selatan', ID: 'indonesia ri',
+};
+
+async function loadWxCountries() {
+  if (state.wxCountries) return;
+  try {
+    const res = await fetch('/api/wx-countries');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    state.wxCountries = (await res.json()).countries;
+  } catch { state.wxCountries = null; }
+  if (document.activeElement === search.input && state.mode === 'weather') openSearch();
+}
+
+function prepRegions(list) {
+  const airports = new Map(); // satu penanda per bandara walau dipakai beberapa daerah
+  return list.map((r, i) => {
+    const o = { kind: 'region', id: i, name: r.name, region: r.region, national: r.national, lat: r.lat, lng: r.lng, wx: null, idx: null, airport: null, apKm: null };
+    o.marker = { kind: 'region', ref: o, lat: r.lat, lng: r.lng, alt: 0.02, el: null };
+    if (r.airport) {
+      let ap = airports.get(r.airport.icao);
+      if (!ap) {
+        ap = { ...r.airport, kind: 'airport', wx: null, idx: null, regions: [] };
+        ap.marker = { kind: 'airport', ref: ap, lat: ap.lat, lng: ap.lng, alt: 0.01, el: null };
+        airports.set(ap.icao, ap);
+      }
+      ap.regions.push(o);
+      o.airport = ap; o.apKm = r.airport.km;
+    }
+    return o;
+  });
+}
+const uniqueAirports = regions => [...new Set(regions.map(r => r.airport).filter(Boolean))];
+
+// Open-Meteo menerima banyak koordinat sekaligus; dipecah per 25 dan diambil paralel supaya cepat
+async function fetchWeatherFor(points) {
+  const parts = [];
+  for (let i = 0; i < points.length; i += 25) parts.push(points.slice(i, i + 25));
+  await Promise.all(parts.map(async part => {
+    const q = new URLSearchParams({
+      latitude: part.map(p => p.lat.toFixed(3)).join(','),
+      longitude: part.map(p => p.lng.toFixed(3)).join(','),
+      current: 'temperature_2m,relative_humidity_2m,precipitation,weather_code,cloud_cover,wind_speed_10m',
+      timezone: 'auto',
+    });
+    const res = await fetch('https://api.open-meteo.com/v1/forecast?' + q);
+    if (!res.ok) throw new Error('Open-Meteo HTTP ' + res.status);
+    const data = await res.json();
+    (Array.isArray(data) ? data : [data]).forEach((d, k) => { part[k].wx = d.current; part[k].idx = weatherIndex(d.current); });
+  }));
+}
+
+function paintRegionMarker(r) {
+  if (!r.marker.el) r.marker.el = makeMarker(r.marker);
+  const el = r.marker.el;
+  if (!r.wx) return;
+  const d = describeWeather(r.wx.weather_code), lv = indexLevel(r.idx);
+  el.className = `mk mk-wx is-compact lvl-${lv.key}${r.national ? ' is-national' : ''}`;
+  el.querySelector('.wx-bubble').innerHTML = ICON[d.icon];
+  el.querySelector('.mk-tag').textContent = `${r.name} · ${fmtTemp(r.wx.temperature_2m)}`;
+  el.setAttribute('aria-label', `Cuaca ${r.name}, ${r.region}: ${d.label}, ${fmtTemp(r.wx.temperature_2m)}, indeks ${r.idx} ${lv.label}`);
+}
+function paintAirportMarker(ap) {
+  if (!ap.marker.el) ap.marker.el = makeMarker(ap.marker);
+  if (!ap.wx) return;
+  const d = describeWeather(ap.wx.weather_code);
+  ap.marker.el.querySelector('.mk-tag').textContent = `${ap.iata || ap.icao} · ${fmtTemp(ap.wx.temperature_2m)}`;
+  ap.marker.el.setAttribute('aria-label', `Cuaca dekat bandara ${ap.name}: ${d.label}, ${fmtTemp(ap.wx.temperature_2m)}`);
+}
+function paintWxCountry() {
+  const regions = state.filter?.data?.regions || [];
+  regions.forEach(paintRegionMarker);
+  uniqueAirports(regions).forEach(paintAirportMarker);
+}
+
+async function applyWxCountry(cc) {
+  const f = state.filter = { type: 'wxcountry', key: cc, data: null, error: null, sort: 'idx', wxAt: null };
+  openPanel();
+  state.selected = null; controls.autoRotate = false;
+  updateStageHead(); renderLayers(); renderPanel();
+  try {
+    const res = await fetch('/api/wx-country?cc=' + encodeURIComponent(cc));
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
+    const d = await res.json();
+    if (state.filter !== f) return;
+    f.data = { regions: prepRegions(d.regions) };
+    updateStageHead(); renderLayers(); renderPanel(); fitFilter();
+    await fetchWeatherFor([...f.data.regions, ...uniqueAirports(f.data.regions)]);
+    if (state.filter !== f) return;
+    f.wxAt = Date.now();
+    paintWxCountry();
+  } catch (e) {
+    if (state.filter !== f) return;
+    f.error = location.protocol === 'file:' ? 'Buka lewat "node server.js" supaya pencarian negara aktif.' : String(e.message || e);
+  }
+  updateStageHead(); renderLayers(); renderPanel();
+}
+
+function renderWxCountryLayers() {
+  const regions = state.filter.data?.regions || [];
+  globe.pathsData([]); globe.arcsData([]); globe.pointsData([]);
+  planeMesh.visible = false; planeList = [];
+  regions.forEach(paintRegionMarker);
+  const aps = uniqueAirports(regions);
+  aps.forEach(paintAirportMarker);
+  globe.htmlElementsData([...aps.map(a => a.marker), ...regions.map(r => r.marker)]);
+  cloudTarget = MODES.weather.cloud * 0.4; // awan ditipiskan supaya penanda terbaca
+  refreshMarkerClasses();
+}
+
+const wxShort = w => w ? `${describeWeather(w.weather_code).label} · ${fmtTemp(w.temperature_2m)}` : 'memuat…';
+function itemRegion(r) {
+  const d = r.wx ? describeWeather(r.wx.weather_code) : null, lv = r.idx != null ? indexLevel(r.idx) : null;
+  const ap = r.airport, alv = ap?.idx != null ? indexLevel(ap.idx) : null;
+  return `<li><button type="button" class="item region" data-kind="region" data-id="${r.id}" aria-current="${state.selected === r}">
+    <span class="ic">${d ? ICON[d.icon] : ICON.cloud}</span>
+    <span><span class="t">${esc(r.region)}${r.national ? ' · ibu kota negara' : ''}</span><br>
+      <span class="s">${esc(r.name)} · ${wxShort(r.wx)}</span>
+      ${ap ? `<span class="region-ap">${ICON.plane}${esc(ap.iata || ap.icao)} · ${r.apKm} km · ${wxShort(ap.wx)}</span>` : '<span class="region-ap">Tidak ada bandara komersial ≤ 250 km</span>'}</span>
+    <span class="r">${lv ? `<span class="pill ${lv.key}" title="Indeks kota">${r.idx}</span>` : '–'}${alv ? `<span class="pill ${alv.key}" title="Indeks dekat bandara">✈ ${ap.idx}</span>` : ''}</span></button></li>`;
+}
+
+function renderWxCountryPanel() {
+  const f = state.filter, name = regionName(f.key);
+  $('#panelTitle').textContent = name;
+  renderDetail();
+  if (!f.data) {
+    $('#panelSub').textContent = f.error ? 'Gagal mengambil data.' : 'Mengambil data…';
+    $('#list').innerHTML = f.error ? `<p class="empty">${esc(f.error)}</p>`
+      : '<p class="empty"><span class="spinner" aria-hidden="true"></span>Mengambil ibukota daerah dan bandara terdekat. Pencarian pertama setelah server dinyalakan bisa beberapa detik.</p>';
+    return;
+  }
+  const regions = f.data.regions, ready = regions.filter(r => r.wx);
+  $('#panelSub').textContent = f.wxAt ? `${regions.length} ibukota daerah · Open-Meteo ${fmtTime(f.wxAt)}` : f.error ? 'Cuaca gagal diambil.' : 'Mengambil cuaca dari Open-Meteo…';
+  let html = '';
+  if (ready.length) {
+    const avg = ready.reduce((a, r) => a + r.idx, 0) / ready.length;
+    const worst = ready.reduce((a, r) => (r.idx > a.idx ? r : a));
+    const hot = ready.reduce((a, r) => (r.wx.temperature_2m > a.wx.temperature_2m ? r : a));
+    const cold = ready.reduce((a, r) => (r.wx.temperature_2m < a.wx.temperature_2m ? r : a));
+    html += `<div class="summary">
+      <div><span class="sv">${regions.length}</span><span class="sl">ibukota daerah</span></div>
+      <div><span class="sv">${Math.round(avg)}</span><span class="sl">rata-rata indeks · ${indexLevel(avg).label}</span></div>
+      <div><span class="sv">${fmtTemp(hot.wx.temperature_2m)}</span><span class="sl">terpanas · ${esc(hot.name)}</span></div>
+      <div><span class="sv">${fmtTemp(cold.wx.temperature_2m)}</span><span class="sl">terdingin · ${esc(cold.name)}</span></div>
+      <div class="wide"><span class="sv">${esc(worst.region)} (${esc(worst.name)}) · ${worst.idx}</span><span class="sl">cuaca terberat saat ini</span></div>
+    </div>`;
+  } else if (f.error) html += `<p class="empty">${esc(f.error)}</p>`;
+  const by = {
+    idx: (a, b) => (b.idx ?? -1) - (a.idx ?? -1),
+    name: (a, b) => a.region.localeCompare(b.region, 'id'),
+    hot: (a, b) => (b.wx?.temperature_2m ?? -99) - (a.wx?.temperature_2m ?? -99),
+  };
+  const sorted = [...regions].sort((a, b) => (b.national - a.national) || by[f.sort](a, b));
+  html += `<div class="list-group"><div class="sort-row"><h3>Daerah</h3>
+      <label class="muted" style="font-size:.78rem">Urutkan <select id="regionSort">
+        <option value="idx"${f.sort === 'idx' ? ' selected' : ''}>Indeks tertinggi</option>
+        <option value="hot"${f.sort === 'hot' ? ' selected' : ''}>Suhu tertinggi</option>
+        <option value="name"${f.sort === 'name' ? ' selected' : ''}>Nama daerah</option>
+      </select></label></div>
+    <ul class="list">${sorted.map(itemRegion).join('')}</ul></div>
+    <p class="note">Ibukota daerah dari GeoNames; bandara komersial (punya rute terjadwal) dari OpenFlights, yang terdekat dalam 250 km. Daerah sangat kecil bisa tidak tercantum.</p>`;
+  $('#list').innerHTML = html;
+}
+
+function wxBox(title, w, idx) {
+  if (!w) return `<div><h4>${title}</h4><p class="lbl">Data cuaca belum tersedia.</p></div>`;
+  const d = describeWeather(w.weather_code), lv = indexLevel(idx);
+  return `<div><h4>${title}</h4>
+    <div class="big">${ICON[d.icon]}${fmtTemp(w.temperature_2m)}</div>
+    <div class="lbl">${d.label}</div>
+    <dl>
+      <div><dt>Indeks</dt><dd><span class="pill ${lv.key}">${idx} ${lv.label}</span></dd></div>
+      <div><dt>Angin</dt><dd>${Math.round(w.wind_speed_10m)} km/j</dd></div>
+      <div><dt>Hujan</dt><dd>${w.precipitation} mm</dd></div>
+      <div><dt>Awan</dt><dd>${w.cloud_cover}%</dd></div>
+      <div><dt>Lembap</dt><dd>${w.relative_humidity_2m}%</dd></div>
+    </dl></div>`;
+}
+function regionDetail(r, close) {
+  const ap = r.airport;
+  return `<article class="detail-card">
+    <div class="dc-top"><div><div class="dc-id">${esc(r.name)}</div><div class="dc-name">${esc(r.region)} · ${esc(regionName(state.filter.key))}</div>
+      <div class="dc-meta">${r.national ? 'Ibu kota negara' : 'Ibukota daerah'}${r.wx ? ` · waktu lokal ${r.wx.time.slice(11, 16)}` : ''}</div></div>${close}</div>
+    <div class="wx-pair">
+      ${wxBox('Pusat kota', r.wx, r.idx)}
+      ${ap ? wxBox(`Bandara ${esc(ap.iata || ap.icao)}`, ap.wx, ap.idx) : '<div><h4>Bandara</h4><p class="lbl">Tidak ada bandara komersial dalam 250 km.</p></div>'}
+    </div>
+    ${ap ? `<p class="note">${esc(ap.name)}${ap.city && !ap.name.includes(ap.city) ? `, ${esc(ap.city)}` : ''} · ${r.apKm} km dari pusat kota · ${fmtNum(ap.routes)} rute terjadwal (OpenFlights).</p>` : ''}
+    <p class="note">Sumber cuaca: Open-Meteo${state.filter.wxAt ? `, diperbarui ${fmtTime(state.filter.wxAt)}` : ''}.</p>
+  </article>`;
+}
+
 /* ----- kotak pencarian (combobox) ----- */
 const search = { el: $('#search'), input: $('#searchInput'), list: $('#searchList'), clear: $('#searchClear'), opts: [], active: -1 };
 
 function resetSearch() {
-  const m = state.mode, on = m === 'flights' || m === 'ships';
+  const m = state.mode, on = m === 'flights' || m === 'ships' || m === 'weather';
   search.el.hidden = !on;
   search.input.value = '';
   search.clear.hidden = true;
   closeSearch();
   if (m === 'flights') { $('#searchLabel').textContent = 'Cari negara'; search.input.placeholder = 'Contoh: usa, indonesia, jepang'; }
   if (m === 'ships') { $('#searchLabel').textContent = 'Cari perusahaan pelayaran'; search.input.placeholder = 'Contoh: maersk, cosco, indonesia'; }
+  if (m === 'weather') { $('#searchLabel').textContent = 'Cari negara'; search.input.placeholder = 'Contoh: japan, indonesia, jerman'; }
 }
 function searchOptions() {
   if (state.mode === 'flights') return (state.countries || []).map(([en, n]) => {
     const id = COUNTRY_ID[en];
     return { key: en, label: id ? id[0] : en, sub: `${id && id[0] !== en ? en + ' · ' : ''}${fmtNum(n)} pesawat komersial terbang`, hay: norm(`${en} ${id?.[0] || ''} ${id?.[1] || ''}`) };
+  });
+  if (state.mode === 'weather') return (state.wxCountries || []).map(([cc, n]) => {
+    const id = regionName(cc), en = regionNameEn(cc);
+    return { key: cc, label: id, sub: `${en !== id ? en + ' · ' : ''}${n} ibukota daerah`, hay: norm(`${cc} ${id} ${en} ${COUNTRY_ALIAS[cc] || ''}`) };
   });
   if (state.mode === 'ships') return Object.entries(COMPANIES).map(([k, c]) => {
     const n = ships.filter(s => s.company === k).length;
@@ -880,7 +1133,7 @@ function openSearch() {
   search.active = search.opts.length ? 0 : -1;
   search.list.innerHTML = search.opts.length
     ? search.opts.map((o, i) => `<li role="option" id="opt-${i}" class="opt" data-i="${i}" aria-selected="false"><span class="ot">${esc(o.label)}</span><span class="os">${esc(o.sub)}</span></li>`).join('')
-    : `<li class="opt-empty">${state.mode === 'flights' && !state.countries ? 'Memuat daftar negara…' : 'Tidak ada yang cocok.'}</li>`;
+    : `<li class="opt-empty">${(state.mode === 'flights' && !state.countries) || (state.mode === 'weather' && !state.wxCountries) ? 'Memuat daftar negara…' : 'Tidak ada yang cocok.'}</li>`;
   search.list.hidden = false;
   search.input.setAttribute('aria-expanded', 'true');
   setActive(search.active);
@@ -901,7 +1154,9 @@ function choose(i) {
   search.input.value = o.label;
   search.clear.hidden = false;
   closeSearch();
-  if (state.mode === 'flights') applyCountry(o.key); else applyCompany(o.key);
+  if (state.mode === 'flights') applyCountry(o.key);
+  else if (state.mode === 'weather') applyWxCountry(o.key);
+  else applyCompany(o.key);
 }
 function clearFilter() {
   state.filter = null; state.selected = null;
@@ -940,6 +1195,67 @@ function setInfo(open) { infoPop.hidden = !open; infoBtn.setAttribute('aria-expa
 infoBtn.addEventListener('click', e => { e.stopPropagation(); setInfo(infoPop.hidden); });
 document.addEventListener('click', e => { if (!infoPop.hidden && !e.target.closest('.info-wrap')) setInfo(false); });
 
+/* ---------------- Setelan: popover & penerapan ---------------- */
+const setBtn = $('#btnSettings'), setPop = $('#settingsPop');
+function setSettingsOpen(open) {
+  setPop.hidden = !open; setBtn.setAttribute('aria-expanded', String(open));
+  if (open) { setInfo(false); setPop.querySelector('[aria-pressed="true"], button')?.focus(); }
+}
+setBtn.addEventListener('click', e => { e.stopPropagation(); setSettingsOpen(setPop.hidden); });
+document.addEventListener('click', e => { if (!setPop.hidden && !e.target.closest('.settings-wrap')) setSettingsOpen(false); });
+
+function syncSettingsUI() {
+  setPop.querySelectorAll('[data-setting]').forEach(g => {
+    const k = g.dataset.setting;
+    if (g.classList.contains('toggle')) g.setAttribute('aria-checked', String(!!settings[k]));
+    else g.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.value === settings[k])));
+  });
+}
+function applySettings() {
+  const root = document.documentElement, dark = isDark(), A = ACCENTS[settings.accent] || ACCENTS.sky;
+  root.dataset.theme = dark ? 'dark' : 'light';
+  root.dataset.accent = settings.accent;
+  root.dataset.size = settings.size;
+  Object.assign(THEME, {
+    primary: A.primary, sky: A.sky,
+    ship: dark ? '#7fb3dc' : '#1e5b8a',
+    land: dark ? 'rgba(178,208,236,0.62)' : 'rgba(255,255,255,0.96)',
+    cloud: !settings.clouds ? 0 : dark ? 0.45 : 1,
+  });
+  // globe: laut, daratan, atmosfer, grid
+  mat.color.set(dark ? '#163f63' : '#a7d5f0');
+  mat.emissive.set(dark ? '#0b2a47' : '#7cc3ea');
+  mat.emissiveIntensity = dark ? 0.55 : 0.35;
+  globe.atmosphereColor(dark ? A.primary : '#7dd3fc').showAtmosphere(!!settings.atmosphere).showGraticules(!!settings.grid);
+  if (globe.hexPolygonsData().length) globe.hexPolygonColor(() => THEME.land);
+  globe.pointColor(() => rgba(THEME.primary, 0.72));
+  clouds.visible = !!settings.clouds;
+  // jalur, penanda & panel digambar ulang dengan warna/satuan baru
+  cities.forEach(c => paintWeatherMarker(c));
+  if (state.filter?.type === 'wxcountry') paintWxCountry();
+  renderLayers(); renderPanel();
+  syncSettingsUI();
+}
+function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch {} }
+setPop.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  let key = null;
+  if (b.id === 'btnSettingsReset') {
+    settings = { ...SETTINGS_DEFAULT }; key = 'rotate';
+  } else {
+    const g = b.closest('[data-setting]'); if (!g) return;
+    key = g.dataset.setting;
+    settings[key] = b.classList.contains('toggle') ? !settings[key] : b.dataset.value;
+  }
+  if (key === 'rotate') { // "Putar otomatis" ikut mengubah tombol Putar sekarang juga
+    state.rotate = !!settings.rotate && !reduceMotion;
+    controls.autoRotate = state.rotate && !state.selected && !state.filter;
+    $('#btnRotate').setAttribute('aria-pressed', String(state.rotate));
+  }
+  saveSettings(); applySettings();
+});
+darkQuery.addEventListener('change', () => { if (settings.theme === 'system') applySettings(); });
+
 /* ---------------- Event ---------------- */
 document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', e => { e.preventDefault(); setMode(b.dataset.mode); }));
 $('#list').addEventListener('click', e => {
@@ -948,9 +1264,13 @@ $('#list').addEventListener('click', e => {
   const b = e.target.closest('.item, .chip'); if (!b) return;
   const id = b.dataset.id, k = b.dataset.kind;
   if (k === 'airline') return setAirline(id);
+  if (k === 'region') { const r = state.filter?.data?.regions[+id]; if (r) select(r); return; }
   if (k === 'live') { const x = state.filter?.data?.flights.find(f => f.cs === id); if (x) selectLive(x); return; }
   const obj = k === 'flight' ? flights.find(f => f.id === id) : k === 'ship' ? ships.find(s => s.id === id) : cities.find(c => c.name === id);
   if (obj) select(obj);
+});
+$('#list').addEventListener('change', e => {
+  if (e.target.id === 'regionSort' && state.filter?.type === 'wxcountry') { state.filter.sort = e.target.value; renderPanel(); $('#regionSort')?.focus(); }
 });
 $('#detail').addEventListener('click', e => { if (e.target.closest('[data-close]')) clearSelection(); });
 $('#btnRotate').addEventListener('click', e => {
@@ -960,6 +1280,7 @@ $('#btnRotate').addEventListener('click', e => {
 $('#btnReset').addEventListener('click', () => { clearSelection(); if (state.filter) fitFilter(); else globe.pointOfView(fitPov(MODES[state.mode].pov), reduceMotion ? 0 : 1000); });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && !infoPop.hidden) { setInfo(false); infoBtn.focus(); return; }
+  if (e.key === 'Escape' && !setPop.hidden) { setSettingsOpen(false); setBtn.focus(); return; }
   if (e.key === 'Escape' && state.selected) clearSelection();
   if (e.target.closest('input, textarea')) return;
   const map = { '1': 'overview', '2': 'flights', '3': 'ships', '4': 'weather' };
@@ -973,6 +1294,7 @@ function fromHash() {
 }
 
 /* ---------------- Mulai ---------------- */
+applySettings();
 $('#btnRotate').setAttribute('aria-pressed', String(state.rotate));
 cities.forEach(c => paintWeatherMarker(c));
 tick();

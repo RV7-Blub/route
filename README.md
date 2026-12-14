@@ -21,7 +21,11 @@ Lalu buka http://localhost:5200. Server ini juga menjadi proxy untuk OpenSky, ka
 
 ### Pencarian
 - **Rute pesawat → Cari negara** (contoh `usa`, `amerika`, `indonesia`, `jepang`): globe menampilkan 90% pesawat komersial live yang terdaftar di negara itu beserta rute asal → tujuan. Panel berisi ringkasan, daftar maskapai (klik untuk menyaring), tipe pesawat, dan daftar penerbangan. Klik titik di globe atau item daftar untuk detail live.
+- **Cuaca → Cari negara** (contoh `japan`, `indonesia`, `jerman`): globe menampilkan cuaca setiap ibukota daerah (provinsi/prefektur/negara bagian) dan cuaca di bandara komersial terdekatnya (maks 250 km). Panel berisi ringkasan dan daftar daerah yang bisa diurutkan; klik untuk membandingkan cuaca pusat kota vs bandara.
 - **Rute kapal → Cari perusahaan pelayaran** (contoh `maersk`, `cosco`, `indonesia`): globe fokus ke armada perusahaan itu, lengkap dengan negara asal dan kantor pusatnya.
+
+### Setelan tampilan
+Ikon ⚙️ di kanan atas: mode Terang / Gelap / Sistem, 6 warna aksen, ukuran teks, °C / °F, lapisan awan, garis lintang-bujur, cahaya atmosfer, dan putar otomatis. Setelan disimpan di `localStorage` browser.
 
 Klik ikon di globe atau item di daftar untuk fokus dan melihat detail lengkap. Tombol `1`–`4` untuk pindah menu, `Esc` untuk menutup detail.
 
@@ -31,7 +35,9 @@ Klik ikon di globe atau item di daftar untuk fokus dan melihat detail lengkap. T
 - **VRS standing-data** (CC0): nama maskapai dan rute per callsign, diunduh per maskapai saat dibutuhkan.
 - **OpenFlights** (ODbL): koordinat bandara.
 - **tar1090-db**: tipe dan registrasi pesawat per kode hex ICAO.
-- Dataset di atas disimpan di folder `.cache/` setelah unduhan pertama (±10 MB).
+- **GeoNames** (CC BY 4.0): `cities5000` + `admin1CodesASCII` untuk ibukota daerah (kode PPLA/PPLC).
+- **OpenFlights** `routes.dat` + `countries.dat`: bandara komersial (punya rute terjadwal) per negara.
+- Dataset di atas disimpan di folder `.cache/` setelah unduhan pertama (±20 MB).
 - **Open-Meteo** (CC BY 4.0): cuaca terkini per kota, tanpa API key.
 - **Natural Earth**: batas negara untuk titik-titik daratan.
 - **globe.gl / three.js**: render globe.

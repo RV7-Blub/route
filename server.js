@@ -192,6 +192,103 @@ async function countryBody(country) {
   });
 }
 
+/* ---------------- Cuaca per negara: ibukota daerah + bandara terdekat ---------------- */
+// GeoNames (CC BY 4.0): kota ≥5.000 jiwa, kode PPLA = ibu kota provinsi/prefektur/negara bagian, PPLC = ibu kota negara.
+const GEONAMES = 'https://download.geonames.org/export/dump';
+
+// zip GeoNames berisi satu file; ukuran ada di data descriptor, jadi inflate sampai habis
+function unzipSingle(buf) {
+  if (buf.readUInt32LE(0) !== 0x04034b50) throw new Error('bukan file zip');
+  const start = 30 + buf.readUInt16LE(26) + buf.readUInt16LE(28);
+  return zlib.inflateRawSync(buf.subarray(start), { finishFlush: zlib.constants.Z_SYNC_FLUSH }).toString('utf8');
+}
+
+const loadCapitals = once(async () => {
+  const [zip, a1txt] = await Promise.all([
+    download(`${GEONAMES}/cities5000.zip`, path.join(CACHE_DIR, 'cities5000.zip'), { binary: true }),
+    download(`${GEONAMES}/admin1CodesASCII.txt`, path.join(CACHE_DIR, 'admin1CodesASCII.txt')),
+  ]);
+  const admin1 = new Map();
+  for (const line of a1txt.split('\n')) { const f = line.split('\t'); if (f[1]) admin1.set(f[0], f[1]); }
+  const best = new Map(); // "CC.admin1" → kota terpilih
+  for (const line of unzipSingle(zip).split('\n')) {
+    const f = line.split('\t');
+    const code = f[7];
+    if (code !== 'PPLA' && code !== 'PPLC') continue;
+    const cc = f[8], key = cc + '.' + f[10];
+    const c = { name: f[2].replace(/-shi$/, ''), region: admin1.get(key) || f[2], lat: +f[4], lng: +f[5], pop: +f[14] || 0, national: code === 'PPLC' };
+    const old = best.get(key);
+    // satu ibukota per daerah: ibu kota negara menang, lalu yang penduduknya terbanyak
+    if (!old || (c.national && !old.national) || (c.national === old.national && c.pop > old.pop)) best.set(key, c);
+  }
+  const byCountry = new Map();
+  for (const [key, c] of best) {
+    const cc = key.slice(0, 2);
+    if (!byCountry.has(cc)) byCountry.set(cc, []);
+    byCountry.get(cc).push(c);
+  }
+  return byCountry;
+});
+
+// bandara komersial = punya rute terjadwal di OpenFlights routes.dat
+const loadAirportsByCountry = once(async () => {
+  const [ctxt, rtxt, airports] = await Promise.all([
+    download('https://raw.githubusercontent.com/jpatokal/openflights/master/data/countries.dat', path.join(CACHE_DIR, 'countries.dat')),
+    download('https://raw.githubusercontent.com/jpatokal/openflights/master/data/routes.dat', path.join(CACHE_DIR, 'routes.dat')),
+    loadAirports(),
+  ]);
+  const iso = new Map();
+  for (const line of ctxt.split(/\r?\n/)) { const f = parseCsvLine(line); if (f[1] && f[1] !== '\\N') iso.set(f[0], f[1]); }
+  const routes = new Map();
+  for (const line of rtxt.split(/\r?\n/)) {
+    const f = line.split(',');
+    for (const k of [f[2], f[4]]) if (k) routes.set(k, (routes.get(k) || 0) + 1);
+  }
+  const out = new Map();
+  for (const [icao, a] of airports) {
+    const n = (a.iata && routes.get(a.iata)) || routes.get(icao) || 0;
+    const cc = iso.get(a.country);
+    if (!n || !cc) continue;
+    if (!out.has(cc)) out.set(cc, []);
+    out.get(cc).push({ icao, iata: a.iata, name: a.name, city: a.city, lat: a.lat, lng: a.lng, routes: n });
+  }
+  return out;
+});
+
+const kmBetween = (a, b) => {
+  const r = Math.PI / 180, dLa = (b.lat - a.lat) * r, dLo = (b.lng - a.lng) * r;
+  const h = Math.sin(dLa / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLo / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(h));
+};
+
+let wxCountriesCache = null;
+async function wxCountriesBody() {
+  if (wxCountriesCache) return wxCountriesCache;
+  const caps = await loadCapitals();
+  const list = [...caps].map(([cc, l]) => [cc, l.length]).filter(([, n]) => n > 1).sort((a, b) => a[0].localeCompare(b[0]));
+  return (wxCountriesCache = JSON.stringify({ countries: list }));
+}
+
+async function wxCountryBody(cc) {
+  const [caps, aps] = await Promise.all([loadCapitals(), loadAirportsByCountry()]);
+  const list = caps.get(cc);
+  if (!list) return null;
+  const airports = aps.get(cc) || [];
+  const regions = list.map(c => {
+    // bandara komersial terdekat (maks 250 km); bandara yang rutenya banyak sedikit diutamakan
+    let ap = null, best = Infinity;
+    for (const a of airports) {
+      const d = kmBetween(c, a);
+      if (d > 250) continue;
+      const score = d - 8 * Math.log(a.routes);
+      if (score < best) { best = score; ap = { ...a, km: Math.round(d) }; }
+    }
+    return { name: c.name, region: c.region, lat: +c.lat.toFixed(4), lng: +c.lng.toFixed(4), national: c.national,
+      airport: ap && { iata: ap.iata, icao: ap.icao, name: ap.name, city: ap.city, lat: +ap.lat.toFixed(4), lng: +ap.lng.toFixed(4), km: ap.km, routes: ap.routes } };
+  }).sort((a, b) => (b.national - a.national) || a.region.localeCompare(b.region));
+  return JSON.stringify({ cc, regions });
+}
+
 /* ---------------- HTTP ---------------- */
 function sendJson(res, status, body) {
   res.writeHead(status, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' });
@@ -206,6 +303,13 @@ http.createServer(async (req, res) => {
       const c = url.searchParams.get('c');
       if (!c) return sendJson(res, 400, { error: 'parameter c (negara) wajib diisi' });
       return sendJson(res, 200, await countryBody(c));
+    }
+    if (url.pathname === '/api/wx-countries') return sendJson(res, 200, await wxCountriesBody());
+    if (url.pathname === '/api/wx-country') {
+      const cc = (url.searchParams.get('cc') || '').toUpperCase();
+      if (!/^[A-Z]{2}$/.test(cc)) return sendJson(res, 400, { error: 'parameter cc (kode negara 2 huruf) wajib diisi' });
+      const body = await wxCountryBody(cc);
+      return body ? sendJson(res, 200, body) : sendJson(res, 404, { error: 'negara tidak ditemukan' });
     }
   } catch (e) {
     console.error(e);
@@ -225,4 +329,7 @@ http.createServer(async (req, res) => {
   Promise.all([loadAirlines(), loadAirports(), loadAircraft()])
     .then(([a, b, c]) => console.log(`Dataset siap: ${a.size} maskapai, ${b.size} bandara, ${c.map.size} pesawat`))
     .catch(e => console.error('Gagal memuat dataset:', e.message));
+  Promise.all([loadCapitals(), loadAirportsByCountry()])
+    .then(([c, a]) => console.log(`Dataset cuaca siap: ${c.size} negara, bandara komersial di ${a.size} negara`))
+    .catch(e => console.error('Gagal memuat dataset cuaca:', e.message));
 });
