@@ -20,6 +20,7 @@ Lalu buka http://localhost:5200. Server ini juga menjadi proxy untuk OpenSky, ka
 | Cuaca (`#cuaca`) | 27 kota + indeks cuaca, awan lebih tebal |
 
 ### Pencarian
+- **Kapal → Cari perusahaan atau negara bendera** (contoh `maersk`, `msc`, `meratus`, `indonesia`): globe hanya menampilkan kapal perusahaan/bendera itu beserta jejaknya; panel berisi jumlah, sebaran per wilayah, bendera (untuk perusahaan) atau perusahaan (untuk negara), dan daftar kapal. AIS tidak mencatat pemilik kapal, jadi perusahaan dikenali dari merek di nama kapal (mis. `MAERSK …`, `MSC …`, `KOTA …` untuk PIL); data dilengkapi pencarian nama langsung ke Open Waters (`/api/ship-search?q=`, maks 50).
 - **Pesawat → Cari negara** (contoh `usa`, `amerika`, `indonesia`, `jepang`): globe menampilkan 90% pesawat komersial live yang terdaftar di negara itu beserta rute asal → tujuan. Panel berisi ringkasan, daftar maskapai (klik untuk menyaring), tipe pesawat, dan daftar penerbangan. Klik titik di globe atau item daftar untuk detail live.
 - **Cuaca → Cari negara** (contoh `japan`, `indonesia`, `jerman`): globe menampilkan cuaca setiap ibukota daerah (provinsi/prefektur/negara bagian) dan cuaca di bandara komersial terdekatnya (maks 250 km). Garis batas antarprovinsi ikut tampil (hanya di pencarian ini), penanda berupa titik berwarna sesuai indeks cuaca. Panel berisi ringkasan dan daftar daerah yang bisa diurutkan; klik untuk membandingkan cuaca pusat kota vs bandara.
 

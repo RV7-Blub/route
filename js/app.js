@@ -77,7 +77,7 @@ const state = { mode: 'overview', selected: null, rotate: !reduceMotion && setti
 const MODES = {
   overview: { eyebrow: 'Monitor transportasi global', title: 'Lalu lintas dunia, dalam satu globe.', lede: 'Pesawat live, kapal live, dan cuaca saat ini. Pilih menu untuk fokus ke satu jenis.', pov: { lat: 18, lng: 70, altitude: 1.85 }, cloud: 0.7 },
   flights: { eyebrow: 'Pesawat', title: 'Pesawat live di seluruh dunia.', lede: 'Ikon adalah posisi asli dari OpenSky, garis adalah rute dari jadwal. Klik pesawat untuk detail, atau cari negara.', pov: { lat: 32, lng: 40, altitude: 1.9 }, cloud: 0.2 },
-  ships: { eyebrow: 'Kapal', title: 'Kapal live di seluruh dunia.', lede: 'Posisi asli dari AIS. Klik kapal untuk melihat jejak yang sudah dilewati.', pov: { lat: 12, lng: 95, altitude: 1.8 }, cloud: 0.18 },
+  ships: { eyebrow: 'Kapal', title: 'Kapal live di seluruh dunia.', lede: 'Posisi asli dari AIS. Cari perusahaan atau negara bendera, atau klik kapal untuk melihat jejaknya.', pov: { lat: 12, lng: 95, altitude: 1.8 }, cloud: 0.18 },
   weather: { eyebrow: 'Cuaca', title: 'Cuaca dan indeks risiko kota.', lede: 'Indeks 0–100 dari kode cuaca, angin, dan curah hujan Open-Meteo. Makin tinggi, makin berat.', pov: { lat: 20, lng: 20, altitude: 1.95 }, cloud: 0.9 },
 };
 
@@ -304,10 +304,12 @@ function thinShips(list) {
     return n === g.length ? g : [...g].sort((a, b) => (b.knots || 0) - (a.knots || 0) || a.mmsi - b.mmsi).slice(0, n);
   });
 }
-function drawBoats() {
-  const list = state.ais?.shown || [], n = Math.min(list.length, MAX_BOATS);
+let boatList = [], boatScale = 1;
+function drawBoats(list = state.ais?.shown || [], scale = 1) {
+  boatList = list; boatScale = scale;
+  const n = Math.min(list.length, MAX_BOATS);
   boatAlt = globe.pointOfView().altitude;
-  const size = boatSize(boatAlt);
+  const size = boatSize(boatAlt) * scale;
   for (let i = 0; i < n; i++) {
     const x = list[i], p = globe.getCoords(x.lat, x.lng, 0.006);
     _n.set(p.x, p.y, p.z).normalize();
@@ -412,7 +414,7 @@ let cloudTarget = cloudMat.opacity;
     const a = globe.pointOfView().altitude;
     if (Math.abs(a - planeAlt) / planeAlt > 0.06) drawPlanes(planeList);
   }
-  if (boatMesh.visible && Math.abs(globe.pointOfView().altitude - boatAlt) / boatAlt > 0.06) drawBoats();
+  if (boatMesh.visible && Math.abs(globe.pointOfView().altitude - boatAlt) / boatAlt > 0.06) drawBoats(boatList, boatScale);
   requestAnimationFrame(spin);
 })();
 
@@ -488,6 +490,7 @@ function renderLayers() {
   adm1Borders.visible = f?.type === 'wxcountry' && f.adm1Key === f.key && adm1Borders.userData.count > 0;
   if (f?.type === 'country') return renderCountryLayers();
   if (state.filter?.type === 'wxcountry') return renderWxCountryLayers();
+  if (isShipFilter(state.filter)) return renderShipFilterLayers();
   globe.arcsData([]);
   planeMesh.visible = false; planeList = [];
   const v = visible();
@@ -626,6 +629,7 @@ function itemCity(c) {
 function renderPanel() {
   if (state.filter?.type === 'country') return renderCountryPanel();
   if (state.filter?.type === 'wxcountry') return renderWxCountryPanel();
+  if (isShipFilter(state.filter)) return renderShipFilterPanel();
   const m = state.mode;
   const titles = { overview: ['Sorotan', 'Kondisi saat ini. Klik untuk fokus.'], flights: ['Pesawat live', 'Posisi asli dari OpenSky, diperbarui tiap 2 menit.'], ships: ['Kapal live', 'Posisi asli dari AIS, diperbarui tiap 3 menit.'], weather: ['Cuaca kota', `${cities.length} kota, diurutkan dari indeks tertinggi.`] };
   $('#panelTitle').textContent = titles[m][0];
@@ -826,6 +830,119 @@ function overviewBlock() {
     <div class="list-group"><h3>Kapal</h3>${boats ? `<ul class="list">${boats}</ul>` : wait(state.aisErr, 'kapal')}<button type="button" class="more" data-open-ships>Lihat semua kapal</button></div>`;
 }
 
+/* ---------------- Cari kapal: perusahaan & negara bendera ---------------- */
+// AIS tidak mencatat pemilik kapal, jadi perusahaan dikenali dari merek di nama kapalnya.
+const SHIP_COMPANIES = {
+  MAERSK: { name: 'A.P. Moller-Maersk', country: 'Denmark', re: /\bMAERSK\b/, q: 'MAERSK', hint: 'MAERSK …, … MAERSK' },
+  MSC: { name: 'Mediterranean Shipping Company (MSC)', country: 'Swiss', re: /^MSC\b/, q: 'MSC ', hint: 'MSC …' },
+  CMACGM: { name: 'CMA CGM', country: 'Prancis', re: /^CMA CGM\b/, q: 'CMA CGM', hint: 'CMA CGM …' },
+  COSCO: { name: 'COSCO Shipping', country: 'Tiongkok', re: /^COSCO\b/, q: 'COSCO', hint: 'COSCO …' },
+  EVERGREEN: { name: 'Evergreen Marine', country: 'Taiwan', re: /^EVER\b/, q: 'EVER ', hint: 'EVER …' },
+  ONE: { name: 'Ocean Network Express (ONE)', country: 'Singapura', re: /^ONE\b/, q: 'ONE ', hint: 'ONE …' },
+  HMM: { name: 'HMM', country: 'Korea Selatan', re: /^HMM\b/, q: 'HMM', hint: 'HMM …' },
+  OOCL: { name: 'OOCL', country: 'Hong Kong', re: /^OOCL\b/, q: 'OOCL', hint: 'OOCL …' },
+  APL: { name: 'APL', country: 'Singapura', re: /^APL\b/, q: 'APL ', hint: 'APL …' },
+  YANGMING: { name: 'Yang Ming', country: 'Taiwan', re: /^YM\b/, q: 'YM ', hint: 'YM …' },
+  PIL: { name: 'Pacific International Lines (PIL)', country: 'Singapura', re: /^KOTA\b/, q: 'KOTA ', hint: 'KOTA …' },
+  WANHAI: { name: 'Wan Hai Lines', country: 'Taiwan', re: /^WAN HAI\b/, q: 'WAN HAI', hint: 'WAN HAI …' },
+  ZIM: { name: 'ZIM', country: 'Israel', re: /^ZIM\b/, q: 'ZIM ', hint: 'ZIM …' },
+  MERATUS: { name: 'Meratus Line', country: 'Indonesia', re: /^MERATUS\b/, q: 'MERATUS', hint: 'MERATUS …' },
+  TANTO: { name: 'Tanto Intim Line', country: 'Indonesia', re: /^TANTO\b/, q: 'TANTO', hint: 'TANTO …' },
+  SPIL: { name: 'Salam Pacific Indonesia Lines (SPIL)', country: 'Indonesia', re: /^SPIL\b/, q: 'SPIL', hint: 'SPIL …' },
+};
+const companyOf = x => Object.keys(SHIP_COMPANIES).find(k => SHIP_COMPANIES[k].re.test(x.name)) || null;
+// wilayah kasar untuk menjawab "di mana saja" (urutan penting: yang pertama cocok dipakai)
+const SEA_REGIONS = [
+  ['Asia Tenggara', -12, 92, 20, 142], ['Asia Timur', 18, 105, 55, 150], ['Asia Selatan & Timur Tengah', 0, 30, 40, 92],
+  ['Eropa & Mediterania', 30, -25, 72, 45], ['Afrika', -40, -25, 30, 55], ['Amerika Tengah & Karibia', 5, -100, 25, -55],
+  ['Amerika Utara', 15, -170, 75, -50], ['Amerika Selatan', -60, -90, 12, -30], ['Oseania', -50, 110, -8, 180],
+];
+const seaRegion = x => SEA_REGIONS.find(([, a, b, c, d]) => x.lat >= a && x.lat <= c && x.lng >= b && x.lng <= d)?.[0] || 'Laut lepas & lainnya';
+// posisi lama (> 1 jam) diberi keterangan supaya tidak dikira posisi sekarang
+const agoText = at => { const h = (Date.now() - at) / HOUR_MS; return h < 1 ? '' : h < 24 ? Math.round(h) + ' jam lalu' : Math.round(h / 24) + ' hari lalu'; };
+const HOUR_MS = 3.6e6;
+const isShipFilter = f => f?.type === 'shipco' || f?.type === 'shipcc';
+
+function shipMatches(f, list) {
+  return f.type === 'shipco' ? list.filter(x => companyOf(x) === f.key) : list.filter(x => x.flag === f.key);
+}
+function refreshShipFilter() {
+  const f = state.filter;
+  const byId = new Map();
+  for (const x of [...shipMatches(f, state.ais?.ships || []), ...(f.extra || [])]) if (!byId.has(x.mmsi)) byId.set(x.mmsi, x);
+  f.ships = [...byId.values()];
+  if (state.selected?.kind === 'ais') state.selected = f.ships.find(x => x.mmsi === state.selected.mmsi) || state.selected;
+  updateStageHead(); renderLayers(); renderPanel();
+}
+async function applyShipFilter(key) {
+  const [type, k] = key.split(':');
+  const f = state.filter = { type, key: k, ships: [], extra: [], loading: type === 'shipco', error: null };
+  openPanel();
+  state.selected = null; controls.autoRotate = false;
+  refreshShipFilter(); fitFilter();
+  if (type !== 'shipco') return;
+  // data dunia dijarangkan, jadi lengkapi dengan pencarian nama langsung ke Open Waters
+  try {
+    const res = await fetch('/api/ship-search?q=' + encodeURIComponent(SHIP_COMPANIES[k].q));
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
+    const d = await res.json();
+    if (state.filter !== f) return;
+    f.extra = d.ships.map(makeShip).filter(x => companyOf(x) === k);
+  } catch (e) { if (state.filter === f) f.error = String(e.message || e); }
+  if (state.filter !== f) return;
+  f.loading = false;
+  refreshShipFilter(); fitFilter();
+}
+
+function renderShipFilterLayers() {
+  const f = state.filter, list = f.ships || [], sel = state.selected?.kind === 'ais' ? state.selected : null;
+  globe.arcsData([]); globe.pointsData([]);
+  planeMesh.visible = false; planeList = [];
+  drawBoats(list, 2.2);
+  const pos = [], col = [];
+  for (const x of list) if (x.trail && x !== sel) { _c.set(shipKind(x.type).color); trailSegments(x.trail, 0.0062, pos, col); }
+  trailAll.material.opacity = sel ? 0.2 : 0.9;
+  setTrail(trailAll, pos, col);
+  const own = [];
+  for (const t of sel?.info?.segments || []) trailSegments(t, 0.0065, own);
+  if (own.length) trailSel.material.color.set(THEME.dark ? '#fde047' : '#0f172a');
+  setTrail(trailSel, own);
+  boatMesh.material.opacity = sel ? 0.35 : 1;
+  globe.htmlElementsData(sel ? [sel.marker] : []);
+  cloudTarget = MODES.ships.cloud * 0.5;
+  refreshMarkerClasses();
+}
+
+const countBy = (list, fn) => Object.entries(list.reduce((a, x) => { const k = fn(x); if (k) a[k] = (a[k] || 0) + 1; return a; }, {})).sort((a, b) => b[1] - a[1]);
+const barList = rows => { const max = rows[0]?.[1] || 1; return `<ul class="bars">${rows.map(([c, n]) => `<li><span class="c" title="${esc(c)}">${esc(c)}</span><span class="bar" style="width:${(n / max * 100).toFixed(0)}%"></span><span class="n">${fmtNum(n)}</span></li>`).join('')}</ul>`; };
+function renderShipFilterPanel() {
+  const f = state.filter, list = f.ships || [], co = f.type === 'shipco' ? SHIP_COMPANIES[f.key] : null;
+  $('#panelTitle').textContent = co ? co.name : 'Bendera ' + regionName(f.key);
+  $('#panelSub').textContent = co ? `Perusahaan pelayaran asal ${co.country}` : 'Kapal yang mengibarkan bendera negara ini';
+  renderDetail();
+  const moving = list.filter(x => x.knots > 1).length, regions = countBy(list, seaRegion);
+  let html = `<div class="summary">
+    <div><span class="sv">${fmtNum(list.length)}${f.loading ? '…' : ''}</span><span class="sl">kapal ditemukan</span></div>
+    <div><span class="sv">${fmtNum(moving)}</span><span class="sl">sedang berlayar</span></div>
+    <div><span class="sv">${fmtNum(regions.length)}</span><span class="sl">wilayah</span></div>
+    <div><span class="sv">${esc(countBy(list, x => shipKind(x.type).label)[0]?.[0] || '–')}</span><span class="sl">jenis terbanyak</span></div>
+  </div>`;
+  if (!list.length) html += `<p class="empty">${f.loading ? 'Mencari kapal…' : 'Tidak ada kapal yang terdengar saat ini.'}</p>`;
+  else {
+    html += `<div class="list-group"><h3>Di mana saja</h3>${barList(regions)}</div>`;
+    html += co ? `<div class="list-group"><h3>Bendera kapal</h3>${barList(countBy(list, x => x.flag && regionName(x.flag)).slice(0, 8))}</div>`
+      : `<div class="list-group"><h3>Perusahaan (dari nama kapal)</h3>${barList(countBy(list, x => SHIP_COMPANIES[companyOf(x)]?.name).slice(0, 8)) || ''}${list.some(companyOf) ? '' : '<p class="empty">Tidak ada nama kapal yang memakai merek perusahaan yang dikenali.</p>'}</div>`;
+    const sorted = [...list].sort((a, b) => seaRegion(a).localeCompare(seaRegion(b), 'id') || (b.knots || 0) - (a.knots || 0)).slice(0, 150);
+    html += `<div class="list-group"><h3>Daftar kapal</h3><ul class="list">${sorted.map(x => `<li><button type="button" class="item" data-kind="ais" data-id="${x.mmsi}" aria-current="${state.selected === x}">
+      <span class="ic ship" style="color:${shipKind(x.type).color}">${ICON.ship}</span>
+      <span><span class="t">${esc(x.name)}</span><br><span class="s">${shipKind(x.type).label} · ${esc(seaRegion(x))}${co && x.flag ? ' · bendera ' + esc(regionName(x.flag)) : ''}${agoText(x.at) ? ' · terakhir terdengar ' + agoText(x.at) : ''}</span></span>
+      <span class="r">${x.knots?.toFixed(1) ?? '–'} kn</span></button></li>`).join('')}</ul>${list.length > 150 ? `<p class="note">Dan ${fmtNum(list.length - 150)} kapal lain.</p>` : ''}</div>`;
+  }
+  html += co ? `<p class="note">AIS tidak mencatat pemilik kapal, jadi kapal ${esc(co.name)} dikenali dari namanya (${esc(co.hint)}). Kapal perusahaan ini yang namanya tanpa merek tidak terhitung. Posisi dari data dunia (dijarangkan) ditambah pencarian nama langsung (maks 50 kapal, terdengar ≤ 24 jam).${f.error ? ' Pencarian tambahan gagal: ' + esc(f.error) : ''}</p>`
+    : '<p class="note">Negara = bendera kapal (dari nomor MMSI), belum tentu negara pemilik atau perusahaannya. Di luar Indonesia data dunia dijarangkan, jadi jumlahnya bisa lebih sedikit dari kenyataan.</p>';
+  $('#list').innerHTML = html;
+}
+
 /* ---------------- Kapal live: Open Waters AIS ---------------- */
 const SHIP_KINDS = [
   { label: 'Kargo', color: '#15803d', match: t => t >= 70 && t < 80 },
@@ -839,16 +956,17 @@ const shipKind = t => SHIP_KINDS.find(k => k.match(t));
 const SHIP_VIEWS = { id: { lat: -2, lng: 116, altitude: 0.75 }, world: { lat: 12, lng: 95, altitude: 1.8 } };
 const inIndonesia = x => x.lat >= -11 && x.lat <= 9 && x.lng >= 95 && x.lng <= 141;
 
+function makeShip([mmsi, name, lat, lng, knots, hdg, type, at, flag, trail]) {
+  const x = { kind: 'ais', mmsi, name: name || 'MMSI ' + mmsi, lat, lng, knots, hdg, type, at, flag, trail, info: null, infoErr: null };
+  x.marker = { kind: 'ais', ref: x, lat, lng, alt: 0.008, el: null };
+  return x;
+}
 async function loadShips() {
   try {
     const res = await fetch('/api/ships');
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
     const d = await res.json();
-    const list = d.ships.map(([mmsi, name, lat, lng, knots, hdg, type, at, flag, trail]) => {
-      const x = { kind: 'ais', mmsi, name: name || 'MMSI ' + mmsi, lat, lng, knots, hdg, type, at, flag, trail, info: null, infoErr: null };
-      x.marker = { kind: 'ais', ref: x, lat, lng, alt: 0.008, el: null };
-      return x;
-    });
+    const list = d.ships.map(makeShip);
     state.ais = { time: d.time, ships: list, shown: thinShips(list) }; state.aisErr = null;
     const old = state.selected?.kind === 'ais' ? state.selected : null;
     if (old) {
@@ -863,6 +981,7 @@ async function loadShips() {
   }
   renderKpis();
   if ((state.mode === 'ships' || state.mode === 'overview') && !state.filter) { renderLayers(); renderPanel(); }
+  else if (isShipFilter(state.filter)) refreshShipFilter();
 }
 
 function aisBlock() {
@@ -894,7 +1013,7 @@ function aisDetail(x, close) {
       <div><dt>Kecepatan</dt><dd>${x.knots?.toFixed(1) ?? '–'} knot</dd></div>
       <div><dt>Arah</dt><dd>${x.hdg}° ${compass(x.hdg)}</dd></div>
       <div><dt>Posisi</dt><dd>${x.lat.toFixed(3)}, ${x.lng.toFixed(3)}</dd></div>
-      <div><dt>Waktu posisi</dt><dd>${fmtTime(x.at)}</dd></div>
+      <div><dt>Waktu posisi</dt><dd>${fmtTime(x.at)}${agoText(x.at) ? ` (${agoText(x.at)})` : ''}</dd></div>
       <div><dt>Tujuan (diisi awak)</dt><dd>${i ? esc(i.destination || 'tidak diisi') : '…'}</dd></div>
     </dl>
     <p class="note">${esc(trail)}</p>
@@ -950,6 +1069,11 @@ function updateStageHead() {
     title = `Pesawat komersial ${countryLabel(f.key)}.`;
     lede = f.data ? `Menampilkan 90% (${fmtNum(f.data.shown)} dari ${fmtNum(f.data.total)}) pesawat yang sedang terbang beserta rutenya. Klik titik di globe untuk detail.`
       : f.error ? 'Data live tidak bisa diambil.' : 'Mengambil data live…';
+  } else if (isShipFilter(f)) {
+    const co = f.type === 'shipco' ? SHIP_COMPANIES[f.key] : null, n = f.ships?.length || 0;
+    eb = co ? 'Kapal · per perusahaan' : 'Kapal · per negara bendera';
+    title = co ? `Kapal ${co.name}.` : `Kapal berbendera ${regionName(f.key)}.`;
+    lede = f.loading && !n ? 'Mencari kapal…' : `${fmtNum(n)} kapal di ${countBy(f.ships || [], seaRegion).length} wilayah. Klik kapal untuk detail dan jejaknya.`;
   } else if (f?.type === 'wxcountry') {
     eb = 'Cuaca · per negara';
     title = `Cuaca ${regionName(f.key)}.`;
@@ -978,6 +1102,7 @@ function fitCountry(pts) {
 function fitFilter() {
   const f = state.filter;
   if (f?.type === 'country' && f.data) fitView(shownFlights(), MODES.flights.pov);
+  else if (isShipFilter(f) && f.ships?.length) fitView(f.ships, MODES.ships.pov);
   else if (f?.type === 'wxcountry' && f.data) fitCountry(f.data.regions.map(r => r.marker));
 }
 
@@ -1075,9 +1200,9 @@ function selectLive(x) {
 }
 
 function pickNearest(lat, lng) {
-  if (state.mode === 'ships' && !state.filter && state.ais) {
+  if (state.mode === 'ships' && (!state.filter || isShipFilter(state.filter)) && state.ais) {
     let best = null, bd = rad(Math.max(0.05, globe.pointOfView().altitude * 1.5));
-    for (const x of state.ais.shown) { const d = arc([lat, lng], [x.lat, x.lng]); if (d < bd) { bd = d; best = x; } }
+    for (const x of state.filter ? state.filter.ships || [] : state.ais.shown) { const d = arc([lat, lng], [x.lat, x.lng]); if (d < bd) { bd = d; best = x; } }
     if (best) selectShip(best);
     return;
   }
@@ -1391,12 +1516,13 @@ function regionDetail(r, close) {
 const search = { el: $('#search'), input: $('#searchInput'), list: $('#searchList'), clear: $('#searchClear'), opts: [], active: -1 };
 
 function resetSearch() {
-  const m = state.mode, on = m === 'flights' || m === 'weather';
+  const m = state.mode, on = m === 'flights' || m === 'weather' || m === 'ships';
   search.el.hidden = !on;
   search.input.value = '';
   search.clear.hidden = true;
   closeSearch();
   if (m === 'flights') { $('#searchLabel').textContent = 'Cari negara'; search.input.placeholder = 'Contoh: usa, indonesia, jepang'; }
+  if (m === 'ships') { $('#searchLabel').textContent = 'Cari perusahaan atau negara bendera'; search.input.placeholder = 'Contoh: maersk, msc, meratus, indonesia'; }
   if (m === 'weather') { $('#searchLabel').textContent = 'Cari negara'; search.input.placeholder = 'Contoh: japan, indonesia, jerman'; }
 }
 function searchOptions() {
@@ -1408,6 +1534,15 @@ function searchOptions() {
     const id = regionName(cc), en = regionNameEn(cc);
     return { key: cc, label: id, sub: `${en !== id ? en + ' · ' : ''}${n} ibukota daerah`, hay: norm(`${cc} ${id} ${en} ${COUNTRY_ALIAS[cc] || ''}`) };
   });
+  if (state.mode === 'ships') {
+    const ships = state.ais?.ships || [];
+    const co = Object.entries(SHIP_COMPANIES).map(([k, c]) => {
+      const n = ships.filter(x => c.re.test(x.name)).length;
+      return { key: 'shipco:' + k, label: c.name, sub: `Perusahaan · ${c.country} · ${fmtNum(n)} kapal di data dunia (dicari lagi saat dipilih)`, hay: norm(`${k} ${c.name} ${c.country} ${c.q}`), n: 1e6 + n };
+    });
+    const cc = countBy(ships, x => x.flag).map(([f, n]) => ({ key: 'shipcc:' + f, label: 'Bendera ' + regionName(f), sub: `Negara · ${regionNameEn(f)} · ${fmtNum(n)} kapal`, hay: norm(`${f} ${regionName(f)} ${regionNameEn(f)} ${COUNTRY_ALIAS[f] || ''}`), n }));
+    return [...co, ...cc].sort((a, b) => b.n - a.n); // perusahaan dulu, lalu negara
+  }
   return [];
 }
 function openSearch() {
@@ -1421,7 +1556,7 @@ function openSearch() {
   search.active = search.opts.length ? 0 : -1;
   search.list.innerHTML = search.opts.length
     ? search.opts.map((o, i) => `<li role="option" id="opt-${i}" class="opt" data-i="${i}" aria-selected="false"><span class="ot">${esc(o.label)}</span><span class="os">${esc(o.sub)}</span></li>`).join('')
-    : `<li class="opt-empty">${(state.mode === 'flights' && !state.countries) || (state.mode === 'weather' && !state.wxCountries) ? 'Memuat daftar negara…' : 'Tidak ada yang cocok.'}</li>`;
+    : `<li class="opt-empty">${(state.mode === 'flights' && !state.countries) || (state.mode === 'weather' && !state.wxCountries) || (state.mode === 'ships' && !state.ais) ? 'Memuat daftar…' : 'Tidak ada yang cocok.'}</li>`;
   search.list.hidden = false;
   search.input.setAttribute('aria-expanded', 'true');
   setActive(search.active);
@@ -1443,6 +1578,7 @@ function choose(i) {
   search.clear.hidden = false;
   closeSearch();
   if (state.mode === 'flights') applyCountry(o.key);
+  else if (state.mode === 'ships') applyShipFilter(o.key);
   else applyWxCountry(o.key);
 }
 function clearFilter() {
@@ -1558,7 +1694,7 @@ $('#list').addEventListener('click', e => {
   const b = e.target.closest('.item, .chip'); if (!b) return;
   const id = b.dataset.id, k = b.dataset.kind;
   if (k === 'airline') return setAirline(id);
-  if (k === 'ais') { const x = state.ais?.ships.find(s => s.mmsi === +id); if (x) selectShip(x); return; }
+  if (k === 'ais') { const x = (isShipFilter(state.filter) ? state.filter.ships : state.ais?.ships || []).find(s => s.mmsi === +id); if (x) selectShip(x); return; }
   if (k === 'region') { const r = state.filter?.data?.regions[+id]; if (r) select(r); return; }
   if (k === 'live') { const x = (state.filter?.data?.flights || state.live?.planes || []).find(f => f.hex === id); if (x) selectLive(x); return; }
   const obj = cities.find(c => c.name === id);

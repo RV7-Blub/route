@@ -333,6 +333,25 @@ function shipsBody() {
   return (shipsPending ||= buildShips().finally(() => { shipsPending = null; }));
 }
 
+// cari kapal menurut awalan nama (Open Waters, maks 50 hasil), untuk melengkapi data dunia yang dijarangkan
+const searchCache = new Map();
+async function shipSearchBody(q) {
+  const hit = searchCache.get(q);
+  if (hit && Date.now() - hit.at < AIS_MS) return hit.body;
+  const geo = await (await aisFetch(`/vessels?q=${encodeURIComponent(q)}&kind=vessel&max_age=24h`)).json();
+  const ships = [];
+  for (const f of geo.features || []) {
+    const p = f.properties, c = f.geometry?.coordinates;
+    if (!c || p.type === 35) continue;
+    const sog = p.sog < 60 ? p.sog : null, dir = p.heading < 360 ? p.heading : p.cog < 360 ? p.cog : 0;
+    ships.push([p.mmsi, String(p.name || '').trim(), +c[1].toFixed(4), +c[0].toFixed(4), sog, Math.round(dir), p.type || 0, Date.parse(p.seen) || Date.now(), p.flag || '', 0]);
+  }
+  const body = JSON.stringify({ q, ships });
+  if (searchCache.size > 100) searchCache.clear();
+  searchCache.set(q, { at: Date.now(), body });
+  return body;
+}
+
 // detail + jejak 24 jam satu kapal, diambil saat diklik
 const shipInfo = new Map();
 async function shipBody(mmsi) {
@@ -539,6 +558,11 @@ http.createServer(async (req, res) => {
   try {
     if (url.pathname === '/api/opensky') return sendJson(res, 200, await overviewBody());
     if (url.pathname === '/api/ships') return sendJson(res, 200, await shipsBody());
+    if (url.pathname === '/api/ship-search') {
+      const q = (url.searchParams.get('q') || '').toUpperCase();
+      if (!/^[A-Z0-9][A-Z0-9 .-]{1,19}$/.test(q)) return sendJson(res, 400, { error: 'parameter q (2–20 huruf/angka) wajib diisi' });
+      return sendJson(res, 200, await shipSearchBody(q));
+    }
     if (url.pathname === '/api/ship') {
       const mmsi = url.searchParams.get('mmsi') || '';
       if (!/^\d{9}$/.test(mmsi)) return sendJson(res, 400, { error: 'parameter mmsi (9 angka) wajib diisi' });
