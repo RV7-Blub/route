@@ -1,5 +1,8 @@
 // three.js hanya untuk lapisan awan (objek three bersifat duck-typed, aman dicampur)
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.185.1/+esm';
+// garis tebal (WebGL biasa hanya 1 px) untuk batas negara & provinsi
+import { LineSegments2 } from 'https://cdn.jsdelivr.net/npm/three@0.185.1/examples/jsm/lines/LineSegments2.js/+esm';
+import { LineMaterial } from 'https://cdn.jsdelivr.net/npm/three@0.185.1/examples/jsm/lines/LineMaterial.js/+esm';
 import { AIRPORTS, FLIGHTS, SHIPS, PORTS, CITIES, COMPANIES, describeWeather, weatherIndex, indexLevel } from './data.js';
 
 const Globe = window.Globe;
@@ -9,7 +12,7 @@ const HOUR = 3.6e6;
 
 /* ---------------- Setelan tampilan ---------------- */
 const SETTINGS_KEY = 'route-settings';
-const SETTINGS_DEFAULT = { theme: 'light', accent: 'sky', size: 'md', unit: 'c', clouds: true, grid: true, atmosphere: true, rotate: true };
+const SETTINGS_DEFAULT = { theme: 'light', accent: 'sky', size: 'md', unit: 'c', clouds: true, borders: true, grid: true, atmosphere: true, rotate: true };
 const ACCENTS = {
   sky: { primary: '#0284c7', sky: '#38bdf8' }, teal: { primary: '#0d9488', sky: '#2dd4bf' }, violet: { primary: '#7c3aed', sky: '#a78bfa' },
   amber: { primary: '#d97706', sky: '#fbbf24' }, rose: { primary: '#e11d48', sky: '#fb7185' }, slate: { primary: '#475569', sky: '#94a3b8' },
@@ -266,6 +269,36 @@ function drawPlanes(list, size = planeSize(globe.pointOfView().altitude)) {
   if (planeMesh.instanceColor) planeMesh.instanceColor.needsUpdate = true;
   planeMesh.visible = n > 0;
 }
+/* batas wilayah: cincin [lng, lat, ...] → pasangan titik 3D */
+function makeBorderLayer(width, order) {
+  const mat = new LineMaterial({ color: 0xffffff, linewidth: width, transparent: true, opacity: 0.6, depthWrite: false });
+  const seg = new LineSegments2(undefined, mat);
+  seg.frustumCulled = false; seg.visible = false; seg.renderOrder = order;
+  seg.raycast = () => {}; // klik tetap diteruskan ke globe
+  globe.scene().add(seg);
+  return seg;
+}
+function setBorderRings(layer, rings, alt) {
+  const pos = [];
+  for (const r of rings) {
+    for (let i = 0; i + 3 < r.length; i += 2) {
+      const lng1 = r[i], lat1 = r[i + 1], lng2 = r[i + 2], lat2 = r[i + 3];
+      if (Math.abs(lng1 - lng2) > 180 || (Math.abs(lng1) > 179.98 && Math.abs(lng2) > 179.98)) continue; // potongan garis tanggal
+      const a = globe.getCoords(lat1, lng1, alt), b = globe.getCoords(lat2, lng2, alt);
+      pos.push(a.x, a.y, a.z, b.x, b.y, b.z);
+    }
+  }
+  layer.geometry.dispose();
+  layer.geometry = new layer.geometry.constructor();
+  if (pos.length) layer.geometry.setPositions(pos);
+  layer.userData.count = pos.length;
+}
+const countryBorders = makeBorderLayer(1.4, 2);
+const adm1Borders = makeBorderLayer(2, 3);
+fetch('/api/borders').then(r => r.ok ? r.json() : Promise.reject())
+  .then(d => { setBorderRings(countryBorders, d.rings, 0.0045); countryBorders.visible = !!settings.borders; })
+  .catch(() => {});
+
 let cloudTarget = cloudMat.opacity;
 (function spin() {
   if (!reduceMotion) clouds.rotation.y += 0.00022;
@@ -357,7 +390,9 @@ function pathStroke(p) {
 }
 
 function renderLayers() {
-  if (state.filter?.type === 'country') return renderCountryLayers();
+  const f = state.filter;
+  adm1Borders.visible = f?.type === 'wxcountry' && f.adm1Key === f.key && adm1Borders.userData.count > 0;
+  if (f?.type === 'country') return renderCountryLayers();
   if (state.filter?.type === 'wxcountry') return renderWxCountryLayers();
   globe.arcsData([]);
   planeMesh.visible = false; planeList = [];
@@ -419,7 +454,7 @@ function setMode(mode, { keepHash = false } = {}) {
   if (!keepHash) history.replaceState(null, '', HASH[mode] ? '#' + HASH[mode] : location.pathname);
   renderLayers();
   globe.pointOfView(fitPov(M.pov), reduceMotion ? 0 : 1400);
-  controls.autoRotate = state.rotate;
+  controls.autoRotate = state.rotate && !state.filter;
   renderPanel();
 }
 
@@ -442,7 +477,7 @@ function clearSelection() {
   if (wasLive) renderLayers();
   globe.pathColor(p => pathColor(p)).pathStroke(p => pathStroke(p));
   refreshMarkerClasses();
-  controls.autoRotate = state.rotate;
+  controls.autoRotate = state.rotate && !state.filter;
   renderPanel();
 }
 
@@ -683,10 +718,19 @@ function fitView(pts, fallback) {
   const spread = Math.hypot(x, y, z) / pts.length, c = ll([x, y, z]);
   globe.pointOfView(fitPov({ lat: c[0], lng: c[1], altitude: spread > 0.995 ? 0.7 : spread > 0.98 ? 0.9 : spread > 0.93 ? 1.1 : spread > 0.75 ? 1.6 : 2.2 }), reduceMotion ? 0 : 1300);
 }
+// zoom pas ke satu negara: jarak kamera mengikuti sudut terjauh dari titik tengah
+function fitCountry(pts) {
+  if (!pts.length) return globe.pointOfView(fitPov(MODES.weather.pov), reduceMotion ? 0 : 1200);
+  let x = 0, y = 0, z = 0;
+  for (const p of pts) { const v = vec([p.lat, p.lng]); x += v[0]; y += v[1]; z += v[2]; }
+  const c = ll([x, y, z]);
+  const far = Math.max(...pts.map(p => arc(c, [p.lat, p.lng])));
+  globe.pointOfView(fitPov({ lat: c[0], lng: c[1], altitude: Math.min(2.2, Math.max(0.3, far * 1.5 + 0.08)) }), reduceMotion ? 0 : 1300);
+}
 function fitFilter() {
   const f = state.filter;
   if (f?.type === 'country' && f.data) fitView(shownFlights(), MODES.flights.pov);
-  else if (f?.type === 'wxcountry' && f.data) fitView(f.data.regions.map(r => r.marker), MODES.weather.pov);
+  else if (f?.type === 'wxcountry' && f.data) fitCountry(f.data.regions.map(r => r.marker));
   else if (f?.type === 'company') fitView(ships.filter(s => s.company === f.key).map(s => s.marker), MODES.ships.pov);
 }
 
@@ -977,7 +1021,8 @@ function paintWxCountry() {
 }
 
 async function applyWxCountry(cc) {
-  const f = state.filter = { type: 'wxcountry', key: cc, data: null, error: null, sort: 'idx', wxAt: null };
+  const f = state.filter = { type: 'wxcountry', key: cc, data: null, error: null, sort: 'idx', wxAt: null, adm1Key: null, adm1Info: null };
+  loadAdm1(f);
   openPanel();
   state.selected = null; controls.autoRotate = false;
   updateStageHead(); renderLayers(); renderPanel();
@@ -997,6 +1042,20 @@ async function applyWxCountry(cc) {
     f.error = location.protocol === 'file:' ? 'Buka lewat "node server.js" supaya pencarian negara aktif.' : String(e.message || e);
   }
   updateStageHead(); renderLayers(); renderPanel();
+}
+
+// batas provinsi negara yang dicari (geoBoundaries lewat server); hanya tampil di pencarian cuaca per negara
+async function loadAdm1(f) {
+  try {
+    const res = await fetch('/api/adm1?cc=' + encodeURIComponent(f.key));
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const d = await res.json();
+    if (state.filter !== f) return;
+    setBorderRings(adm1Borders, d.rings, 0.005);
+    f.adm1Key = f.key; f.adm1Info = d;
+    renderLayers();
+    if (!state.selected) renderPanel();
+  } catch { /* tanpa batas provinsi pun tetap jalan */ }
 }
 
 function renderWxCountryLayers() {
@@ -1062,7 +1121,7 @@ function renderWxCountryPanel() {
         <option value="name"${f.sort === 'name' ? ' selected' : ''}>Nama daerah</option>
       </select></label></div>
     <ul class="list">${sorted.map(itemRegion).join('')}</ul></div>
-    <p class="note">Ibukota daerah dari GeoNames; bandara komersial (punya rute terjadwal) dari OpenFlights, yang terdekat dalam 250 km. Daerah sangat kecil bisa tidak tercantum.</p>`;
+    <p class="note">Ibukota daerah dari GeoNames; bandara komersial (punya rute terjadwal) dari OpenFlights, yang terdekat dalam 250 km. Daerah sangat kecil bisa tidak tercantum.${f.adm1Info?.rings?.length ? ` Garis batas daerah: geoBoundaries${f.adm1Info.source ? ` (${esc(f.adm1Info.source)})` : ''}.` : f.adm1Key ? ' Batas daerah negara ini belum tersedia.' : ''}</p>`;
   $('#list').innerHTML = html;
 }
 
@@ -1163,7 +1222,7 @@ function clearFilter() {
   search.input.value = ''; search.clear.hidden = true;
   updateStageHead(); renderLayers(); renderPanel();
   globe.pointOfView(fitPov(MODES[state.mode].pov), reduceMotion ? 0 : 1200);
-  controls.autoRotate = state.rotate;
+  controls.autoRotate = state.rotate && !state.filter;
 }
 search.input.addEventListener('focus', openSearch);
 search.input.addEventListener('input', openSearch);
@@ -1230,6 +1289,11 @@ function applySettings() {
   if (globe.hexPolygonsData().length) globe.hexPolygonColor(() => THEME.land);
   globe.pointColor(() => rgba(THEME.primary, 0.72));
   clouds.visible = !!settings.clouds;
+  countryBorders.material.color.set(dark ? '#cfe6fa' : '#0b4f7c');
+  countryBorders.material.opacity = dark ? 0.55 : 0.6;
+  countryBorders.visible = !!settings.borders && countryBorders.userData.count > 0;
+  adm1Borders.material.color.set(dark ? A.sky : A.primary);
+  adm1Borders.material.opacity = 0.95;
   // jalur, penanda & panel digambar ulang dengan warna/satuan baru
   cities.forEach(c => paintWeatherMarker(c));
   if (state.filter?.type === 'wxcountry') paintWxCountry();

@@ -514,3 +514,26 @@ body.panel-hidden .panel { display: none; }
 /* judul di atas globe tetap terbaca saat globe di-zoom */
 .stage-head h1, .eyebrow { text-shadow: 0 0 12px var(--surface), 0 0 4px var(--surface); }
 .wx-pair .pill { white-space: nowrap; font-size: .68rem; padding: 1px 6px; }
+/* penanda cuaca per negara lebih kecil supaya batas provinsi terlihat */
+.mk-wx.is-compact .wx-bubble { width: 26px; height: 26px; border-width: 1.5px; animation: none; }
+.mk-wx.is-compact .wx-bubble svg { width: 15px; height: 15px; }
+.mk-ap .mk-ico { width: 18px; height: 18px; }
+.mk-ap .mk-ico svg { width: 10px; height: 10px; }
+.mk-wx.is-compact.is-dim, .mk-ap.is-dim { opacity: .3; }
+.wx-pair > div { min-width: 0; }
+.wx-pair dd { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* mode cuaca per negara: penanda jadi titik berwarna (indeks), ikon muncul saat hover/dipilih */
+.mk-wx.is-compact .wx-bubble { width: 14px; height: 14px; border: 2px solid var(--surface); background: var(--calm); box-shadow: 0 1px 4px rgba(0,0,0,.35); transition: width .2s var(--ease), height .2s var(--ease); }
+.mk-wx.is-compact.lvl-mild .wx-bubble { background: var(--mild); }
+.mk-wx.is-compact.lvl-warn .wx-bubble { background: #f59e0b; border-color: var(--surface); }
+.mk-wx.is-compact.lvl-severe .wx-bubble { background: #ef4444; border-color: var(--surface); }
+.mk-wx.is-compact .wx-bubble svg { display: none; }
+.mk-wx.is-compact:hover .wx-bubble, .mk-wx.is-compact.is-selected .wx-bubble, .mk-wx.is-compact:focus-visible .wx-bubble {
+  width: 30px; height: 30px; background: var(--surface); border-color: currentColor;
+}
+.mk-wx.is-compact:hover .wx-bubble svg, .mk-wx.is-compact.is-selected .wx-bubble svg, .mk-wx.is-compact:focus-visible .wx-bubble svg { display: block; }
+.mk-wx.is-compact.is-national .wx-bubble { box-shadow: 0 0 0 2px var(--sky), 0 1px 4px rgba(0,0,0,.35); }
+.mk-ap .mk-ico { width: 14px; height: 14px; border-width: 1px; }
+.mk-ap .mk-ico svg { width: 8px; height: 8px; }
+.mk-ap:hover .mk-ico, .mk-ap.is-selected .mk-ico { width: 22px; height: 22px; }
+.mk-ap:hover .mk-ico svg, .mk-ap.is-selected .mk-ico svg { width: 12px; height: 12px; }

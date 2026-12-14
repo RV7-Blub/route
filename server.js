@@ -289,6 +289,82 @@ async function wxCountryBody(cc) {
   return JSON.stringify({ cc, regions });
 }
 
+/* ---------------- Batas wilayah ---------------- */
+// Garis batas dikirim ke browser sebagai cincin datar [lng, lat, lng, lat, ...] yang sudah disederhanakan.
+fs.mkdirSync(path.join(CACHE_DIR, 'adm1'), { recursive: true });
+
+// Douglas-Peucker (koordinat derajat; cukup untuk garis tampilan)
+function simplify(pts, tol) {
+  if (pts.length < 4) return pts;
+  const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
+  const stack = [[0, pts.length - 1]], t2 = tol * tol;
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    const [ax, ay] = pts[a], [bx, by] = pts[b], dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+    let best = -1, bi = -1;
+    for (let i = a + 1; i < b; i++) {
+      const [px, py] = pts[i];
+      let t = L ? ((px - ax) * dx + (py - ay) * dy) / L : 0; t = Math.max(0, Math.min(1, t));
+      const ex = ax + t * dx - px, ey = ay + t * dy - py, d = ex * ex + ey * ey;
+      if (d > best) { best = d; bi = i; }
+    }
+    if (best > t2) { keep[bi] = 1; stack.push([a, bi], [bi, b]); }
+  }
+  return pts.filter((_, i) => keep[i]);
+}
+function geoToRings(geo, tol, minPts = 4) {
+  const rings = [];
+  const addPoly = poly => poly.forEach(ring => {
+    const r = simplify(ring, tol);
+    if (r.length >= minPts) rings.push(r.flatMap(([x, y]) => [+x.toFixed(3), +y.toFixed(3)]));
+  });
+  for (const f of geo.features || []) {
+    const g = f.geometry; if (!g) continue;
+    if (g.type === 'Polygon') addPoly(g.coordinates);
+    else if (g.type === 'MultiPolygon') g.coordinates.forEach(addPoly);
+  }
+  return rings;
+}
+
+let bordersCache = null;
+async function bordersBody() {
+  if (bordersCache) return bordersCache;
+  const txt = await download('https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_admin_0_countries.geojson', path.join(CACHE_DIR, 'ne_50m_admin_0_countries.geojson'));
+  return (bordersCache = JSON.stringify({ rings: geoToRings(JSON.parse(txt), 0.04) }));
+}
+
+const loadIso3 = once(async () => {
+  const txt = await download(`${GEONAMES}/countryInfo.txt`, path.join(CACHE_DIR, 'countryInfo.txt'));
+  const m = new Map();
+  for (const line of txt.split('\n')) { if (line[0] === '#') continue; const f = line.split('\t'); if (f[1]) m.set(f[0], f[1]); }
+  return m;
+});
+// geoBoundaries (gbOpen, data terbuka OSM/pemerintah): batas provinsi per negara, disimpan di .cache/adm1/
+const adm1Pending = new Map();
+async function adm1Body(cc) {
+  const iso3 = (await loadIso3()).get(cc);
+  if (!iso3) return JSON.stringify({ cc, rings: [] });
+  const file = path.join(CACHE_DIR, 'adm1', iso3 + '.json');
+  if (fs.existsSync(file)) return fs.readFileSync(file, 'utf8');
+  if (adm1Pending.has(iso3)) return adm1Pending.get(iso3);
+  const p = (async () => {
+    const meta = await fetch(`https://www.geoboundaries.org/api/current/gbOpen/${iso3}/ADM1/`, { headers: { 'User-Agent': 'route-student-project' }, signal: AbortSignal.timeout(30000) });
+    let body;
+    if (!meta.ok) body = JSON.stringify({ cc, rings: [], source: null });
+    else {
+      const m = await meta.json();
+      const res = await fetch(m.simplifiedGeometryGeoJSON || m.gjDownloadURL, { headers: { 'User-Agent': 'route-student-project' }, signal: AbortSignal.timeout(90000) });
+      if (!res.ok) throw new Error('geoBoundaries HTTP ' + res.status);
+      const rings = geoToRings(await res.json(), 0.01);
+      body = JSON.stringify({ cc, rings, source: m.boundarySource || null, license: m.boundaryLicense || null, unit: m.boundaryCanonical || null });
+    }
+    fs.writeFileSync(file, body);
+    return body;
+  })().finally(() => adm1Pending.delete(iso3));
+  adm1Pending.set(iso3, p);
+  return p;
+}
+
 /* ---------------- HTTP ---------------- */
 function sendJson(res, status, body) {
   res.writeHead(status, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' });
@@ -303,6 +379,12 @@ http.createServer(async (req, res) => {
       const c = url.searchParams.get('c');
       if (!c) return sendJson(res, 400, { error: 'parameter c (negara) wajib diisi' });
       return sendJson(res, 200, await countryBody(c));
+    }
+    if (url.pathname === '/api/borders') return sendJson(res, 200, await bordersBody());
+    if (url.pathname === '/api/adm1') {
+      const cc = (url.searchParams.get('cc') || '').toUpperCase();
+      if (!/^[A-Z]{2}$/.test(cc)) return sendJson(res, 400, { error: 'parameter cc (kode negara 2 huruf) wajib diisi' });
+      return sendJson(res, 200, await adm1Body(cc));
     }
     if (url.pathname === '/api/wx-countries') return sendJson(res, 200, await wxCountriesBody());
     if (url.pathname === '/api/wx-country') {
