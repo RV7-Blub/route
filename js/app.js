@@ -12,7 +12,7 @@ const HOUR = 3.6e6;
 
 /* ---------------- Setelan tampilan ---------------- */
 const SETTINGS_KEY = 'route-settings';
-const SETTINGS_DEFAULT = { theme: 'light', accent: 'sky', size: 'md', unit: 'c', clouds: true, borders: true, grid: true, atmosphere: true, rotate: true };
+const SETTINGS_DEFAULT = { theme: 'light', accent: 'sky', size: 'md', unit: 'c', land: 'solid', clouds: true, borders: true, grid: true, atmosphere: true, rotate: true };
 const ACCENTS = {
   sky: { primary: '#0284c7', sky: '#38bdf8' }, teal: { primary: '#0d9488', sky: '#2dd4bf' }, violet: { primary: '#7c3aed', sky: '#a78bfa' },
   amber: { primary: '#d97706', sky: '#fbbf24' }, rose: { primary: '#e11d48', sky: '#fb7185' }, slate: { primary: '#475569', sky: '#94a3b8' },
@@ -22,7 +22,7 @@ try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '
 const darkQuery = matchMedia('(prefers-color-scheme: dark)');
 const isDark = () => settings.theme === 'dark' || (settings.theme === 'system' && darkQuery.matches);
 // warna globe & jalur yang mengikuti tema (dibaca oleh fungsi warna globe)
-const THEME = { primary: '#0284c7', sky: '#38bdf8', ship: '#1e5b8a', land: 'rgba(255,255,255,0.96)', cloud: 1 };
+const THEME = { primary: '#0284c7', sky: '#38bdf8', ship: '#1e5b8a', land: 'rgba(255,255,255,0.96)', cloud: 1, dark: false, ocean: '#9fd0ee', landFill: '#f5f9fc' };
 const fmtTemp = c => settings.unit === 'f' ? `${Math.round(c * 9 / 5 + 32)}°F` : `${Math.round(c)}°C`;
 
 /* ---------------- Ikon SVG ---------------- */
@@ -182,15 +182,64 @@ const controls = globe.controls();
 controls.autoRotateSpeed = 0.35;
 controls.enableDamping = true;
 
-fetch('https://cdn.jsdelivr.net/npm/globe.gl@2.46.2/example/datasets/ne_110m_admin_0_countries.geojson')
-  .then(r => r.json())
-  .then(geo => {
-    globe.hexPolygonsData(geo.features)
-      .hexPolygonResolution(3).hexPolygonMargin(0.15).hexPolygonAltitude(0.003)
-      .hexPolygonColor(() => THEME.land);
-  })
-  .catch(() => globe.globeImageUrl('https://cdn.jsdelivr.net/npm/three-globe@2.45.2/example/img/earth-day.jpg'))
-  .finally(() => { $('#globeLoading').hidden = true; });
+/* daratan, 2 gaya:
+   - "solid" (bawaan): tekstur kanvas equirectangular dari garis batas Natural Earth 50m. Satu tekstur,
+     ringan di semua perangkat, dan pantainya pas dengan garis batas saat di-zoom.
+   - "hex": titik heksagon klasik (Natural Earth 110m), lebih berat dan kasar saat di-zoom. */
+const maxTex = globe.renderer().capabilities.maxTextureSize || 2048;
+const landCanvas = document.createElement('canvas');
+landCanvas.width = Math.min(maxTex, matchMedia('(max-width: 860px)').matches ? 2048 : 4096);
+landCanvas.height = landCanvas.width / 2;
+const landTex = new THREE.CanvasTexture(landCanvas);
+landTex.colorSpace = THREE.SRGBColorSpace;
+landTex.anisotropy = Math.min(8, globe.renderer().capabilities.getMaxAnisotropy?.() || 1);
+let landRings = null, hexFeatures = null;
+function drawLand() {
+  const ctx = landCanvas.getContext('2d'), w = landCanvas.width, h = landCanvas.height;
+  ctx.fillStyle = THEME.ocean; ctx.fillRect(0, 0, w, h);
+  if (landRings) {
+    ctx.beginPath();
+    for (const r of landRings) {
+      for (let i = 0; i < r.length; i += 2) {
+        const x = (r[i] + 180) / 360 * w, y = (90 - r[i + 1]) / 180 * h;
+        if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+      }
+      ctx.closePath();
+    }
+    ctx.fillStyle = THEME.landFill; ctx.fill('evenodd'); // evenodd: danau tetap berwarna laut
+  }
+  landTex.needsUpdate = true;
+}
+function loadHex() {
+  if (hexFeatures) return globe.hexPolygonsData(hexFeatures);
+  fetch('https://cdn.jsdelivr.net/npm/globe.gl@2.46.2/example/datasets/ne_110m_admin_0_countries.geojson')
+    .then(r => r.json())
+    .then(geo => {
+      hexFeatures = geo.features;
+      if (settings.land === 'hex') globe.hexPolygonsData(hexFeatures)
+        .hexPolygonResolution(3).hexPolygonMargin(0.15).hexPolygonAltitude(0.003)
+        .hexPolygonColor(() => THEME.land);
+    })
+    .catch(() => {});
+}
+function applyLand() {
+  const dark = THEME.dark;
+  if (settings.land === 'hex') {
+    mat.map = null; mat.emissiveMap = null;
+    mat.color.set(dark ? '#163f63' : '#a7d5f0');
+    mat.emissive.set(dark ? '#0b2a47' : '#7cc3ea');
+    mat.emissiveIntensity = dark ? 0.55 : 0.35;
+    loadHex();
+    globe.hexPolygonColor(() => THEME.land);
+  } else {
+    globe.hexPolygonsData([]);
+    drawLand();
+    mat.map = landTex; mat.emissiveMap = landTex; // warna tekstur ikut "menyala" supaya rata seperti peta
+    mat.color.set('#ffffff'); mat.emissive.set('#ffffff');
+    mat.emissiveIntensity = dark ? 0.55 : 0.45;
+  }
+  mat.needsUpdate = true;
+}
 
 /* lapisan awan: tekstur noise prosedural */
 function cloudTexture(w = 1024, h = 512) {
@@ -296,8 +345,15 @@ function setBorderRings(layer, rings, alt) {
 const countryBorders = makeBorderLayer(1.4, 2);
 const adm1Borders = makeBorderLayer(2, 3);
 fetch('/api/borders').then(r => r.ok ? r.json() : Promise.reject())
-  .then(d => { setBorderRings(countryBorders, d.rings, 0.0045); countryBorders.visible = !!settings.borders; })
-  .catch(() => {});
+  .then(d => {
+    landRings = d.rings;
+    if (settings.land !== 'hex') drawLand();
+    setBorderRings(countryBorders, d.rings, 0.0045); countryBorders.visible = !!settings.borders;
+  })
+  .catch(() => { // tanpa server (file://): kembali ke titik heksagon
+    if (settings.land !== 'hex') { settings.land = 'hex'; applyLand(); }
+  })
+  .finally(() => { $('#globeLoading').hidden = true; });
 
 let cloudTarget = cloudMat.opacity;
 (function spin() {
@@ -1279,14 +1335,12 @@ function applySettings() {
     primary: A.primary, sky: A.sky,
     ship: dark ? '#7fb3dc' : '#1e5b8a',
     land: dark ? 'rgba(178,208,236,0.62)' : 'rgba(255,255,255,0.96)',
+    dark, ocean: dark ? '#0d2c48' : '#9fd0ee', landFill: dark ? '#2c587d' : '#f5f9fc',
     cloud: !settings.clouds ? 0 : dark ? 0.45 : 1,
   });
   // globe: laut, daratan, atmosfer, grid
-  mat.color.set(dark ? '#163f63' : '#a7d5f0');
-  mat.emissive.set(dark ? '#0b2a47' : '#7cc3ea');
-  mat.emissiveIntensity = dark ? 0.55 : 0.35;
+  applyLand();
   globe.atmosphereColor(dark ? A.primary : '#7dd3fc').showAtmosphere(!!settings.atmosphere).showGraticules(!!settings.grid);
-  if (globe.hexPolygonsData().length) globe.hexPolygonColor(() => THEME.land);
   globe.pointColor(() => rgba(THEME.primary, 0.72));
   clouds.visible = !!settings.clouds;
   countryBorders.material.color.set(dark ? '#cfe6fa' : '#0b4f7c');

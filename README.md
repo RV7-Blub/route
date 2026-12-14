@@ -25,7 +25,7 @@ Lalu buka http://localhost:5200. Server ini juga menjadi proxy untuk OpenSky, ka
 - **Rute kapal → Cari perusahaan pelayaran** (contoh `maersk`, `cosco`, `indonesia`): globe fokus ke armada perusahaan itu, lengkap dengan negara asal dan kantor pusatnya.
 
 ### Setelan tampilan
-Ikon ⚙️ di kanan atas: mode Terang / Gelap / Sistem, 6 warna aksen, ukuran teks, °C / °F, lapisan awan, batas negara, garis lintang-bujur, cahaya atmosfer, dan putar otomatis. Setelan disimpan di `localStorage` browser.
+Ikon ⚙️ di kanan atas: mode Terang / Gelap / Sistem, 6 warna aksen, ukuran teks, °C / °F, gaya daratan (polos detail atau titik heksagon), lapisan awan, batas negara, garis lintang-bujur, cahaya atmosfer, dan putar otomatis. Setelan disimpan di `localStorage` browser.
 
 Klik ikon di globe atau item di daftar untuk fokus dan melihat detail lengkap. Tombol `1`–`4` untuk pindah menu, `Esc` untuk menutup detail.
 
@@ -36,7 +36,7 @@ Klik ikon di globe atau item di daftar untuk fokus dan melihat detail lengkap. T
 - **OpenFlights** (ODbL): koordinat bandara.
 - **tar1090-db**: tipe dan registrasi pesawat per kode hex ICAO.
 - **GeoNames** (CC BY 4.0): `cities5000` + `admin1CodesASCII` untuk ibukota daerah (kode PPLA/PPLC).
-- **Natural Earth 50m** (domain publik): garis batas negara & pantai di globe (`/api/borders`).
+- **Natural Earth 50m** (domain publik): garis batas negara & pantai di globe (`/api/borders`), sekaligus dipakai untuk menggambar daratan polos sebagai satu tekstur kanvas (4096 px, 2048 px di HP). Gaya "titik heksagon" memakai Natural Earth 110m.
 - **geoBoundaries** (gbOpen, mis. OSM ODbL): batas provinsi per negara (`/api/adm1?cc=JP`), disimplifikasi lalu disimpan di `.cache/adm1/`.
 - **OpenFlights** `routes.dat` + `countries.dat`: bandara komersial (punya rute terjadwal) per negara.
 - Dataset di atas disimpan di folder `.cache/` setelah unduhan pertama (±20 MB).
