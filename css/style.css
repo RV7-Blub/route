@@ -142,7 +142,7 @@ body.panel-hidden .panel { display: none; }
 .legend li { display: flex; align-items: center; gap: 10px; }
 .sw { width: 26px; height: 4px; border-radius: 4px; flex: none; }
 .sw-flight { background: linear-gradient(90deg, var(--sky), var(--primary)); }
-.sw-ship { background: repeating-linear-gradient(90deg, var(--ship) 0 6px, transparent 6px 9px); }
+.sw-ship { background: var(--fg); }
 .sw-live { width: 10px; height: 10px; border-radius: 50%; background: var(--primary); margin: 0 8px; }
 .sw-cloud { height: 12px; background: linear-gradient(90deg, #fff, #dbe7f0); border: 1px solid var(--border); }
 .sources li { line-height: 1.4; color: var(--muted); }
@@ -152,7 +152,6 @@ body.panel-hidden .panel { display: none; }
   background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
 }
 .badge-live { background: var(--sky-soft); color: var(--primary-ink); border-color: var(--sky-line); }
-.badge-sim { background: var(--surface-2); color: var(--fg); }
 .badge-err { background: color-mix(in srgb, var(--severe) 10%, var(--surface)); color: var(--severe); border-color: color-mix(in srgb, var(--severe) 35%, var(--surface)); }
 
 /* ---------- Stage / globe ---------- */
@@ -336,7 +335,7 @@ body.panel-hidden .panel { display: none; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
-/* ---------- Pencarian negara / perusahaan ---------- */
+/* ---------- Pencarian negara ---------- */
 .search { position: relative; margin-top: 12px; max-width: 400px; pointer-events: auto; }
 .search[hidden] { display: none; }
 .search label { display: block; margin-bottom: 4px; font-size: .78rem; font-weight: 600; color: var(--muted); }
@@ -364,7 +363,7 @@ body.panel-hidden .panel { display: none; }
 .opt .os { font-size: .76rem; color: var(--muted); }
 .opt-empty { padding: 12px; font-size: .875rem; color: var(--muted); }
 
-/* ringkasan negara / perusahaan */
+/* ringkasan negara */
 .summary { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .summary div { padding: 10px 12px; border-radius: 12px; background: var(--sky-softer); border: 1px solid var(--border); display: flex; flex-direction: column; }
 .summary .sv { font-family: var(--mono); font-size: 1.2rem; font-weight: 600; color: var(--primary-ink); font-variant-numeric: tabular-nums; line-height: 1.2; }

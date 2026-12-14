@@ -3,12 +3,11 @@ import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.185.1/+esm';
 // garis tebal (WebGL biasa hanya 1 px) untuk batas negara & provinsi
 import { LineSegments2 } from 'https://cdn.jsdelivr.net/npm/three@0.185.1/examples/jsm/lines/LineSegments2.js/+esm';
 import { LineMaterial } from 'https://cdn.jsdelivr.net/npm/three@0.185.1/examples/jsm/lines/LineMaterial.js/+esm';
-import { AIRPORTS, FLIGHTS, SHIPS, PORTS, CITIES, COMPANIES, describeWeather, weatherIndex, indexLevel } from './data.js';
+import { CITIES, describeWeather, weatherIndex, indexLevel } from './data.js';
 
 const Globe = window.Globe;
 const $ = s => document.querySelector(s);
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const HOUR = 3.6e6;
 
 /* ---------------- Setelan tampilan ---------------- */
 const SETTINGS_KEY = 'route-settings';
@@ -28,7 +27,7 @@ const fmtTemp = c => settings.unit === 'f' ? `${Math.round(c * 9 / 5 + 32)}°F` 
 /* ---------------- Ikon SVG ---------------- */
 const ICON = {
   plane: '<svg viewBox="0 0 24 24"><path d="M12 1.5c.8 0 1.4 1.2 1.4 2.6v5.2l8.1 4.6v2.2l-8.1-2.5v4.6l2.4 1.8v1.8L12 20.6l-3.8 1.2V20l2.4-1.8v-4.6l-8.1 2.5v-2.2l8.1-4.6V4.1c0-1.4.6-2.6 1.4-2.6z"/></svg>',
-  ship: '<svg viewBox="0 0 24 24"><path d="M12 10.2V14M12 2v3M19 13V7a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v6"/><path d="M19.4 20A11.6 11.6 0 0 0 21 14l-8.2-3.6a2 2 0 0 0-1.6 0L3 14a11.6 11.6 0 0 0 2.8 7.8"/><path d="M2 21c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1s1.2 1 2.5 1c2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/></svg>',
+  ship: '<svg viewBox="0 0 24 24"><path style="fill:currentColor;stroke:none" d="M11 2h2v3h3.5a1 1 0 0 1 1 1v4.2l2.9 1.1a1 1 0 0 1 .6 1.3L19 19H5l-2-6.4a1 1 0 0 1 .6-1.3l2.9-1.1V6a1 1 0 0 1 1-1H11zm-2.500 5v2.400L12 8.100l3.500 1.300V7z"/><path d="M2 21.500c1.700 0 1.700-1 3.300-1s1.700 1 3.400 1 1.600-1 3.300-1 1.700 1 3.300 1 1.700-1 3.400-1 1.600 1 3.300 1"/></svg>',
   sun: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4"/></svg>',
   cloudSun: '<svg viewBox="0 0 24 24"><path d="M12 2v2M4.9 4.9l1.4 1.4M20 12h2M19.1 4.9l-1.4 1.4M15.9 13.1a4 4 0 0 0-6.6-4.5"/><path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z"/></svg>',
   cloud: '<svg viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9Z"/></svg>',
@@ -44,21 +43,15 @@ const ICON = {
 const rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
 const vec = ([la, lo]) => [Math.cos(rad(la)) * Math.cos(rad(lo)), Math.cos(rad(la)) * Math.sin(rad(lo)), Math.sin(rad(la))];
 const ll = ([x, y, z]) => [deg(Math.atan2(z, Math.hypot(x, y))), deg(Math.atan2(y, x))];
-function arc(a, b) {
-  const A = vec(a), B = vec(b);
-  return Math.acos(Math.max(-1, Math.min(1, A[0] * B[0] + A[1] * B[1] + A[2] * B[2])));
-}
 function slerp(a, b, t) {
   const w = arc(a, b);
   if (w < 1e-9) return [a[0], a[1]];
   const A = vec(a), B = vec(b), s = Math.sin(w), k1 = Math.sin((1 - t) * w) / s, k2 = Math.sin(t * w) / s;
   return ll([A[0] * k1 + B[0] * k2, A[1] * k1 + B[1] * k2, A[2] * k1 + B[2] * k2]);
 }
-function bearing(a, b) {
-  const [p1, l1, p2, l2] = [rad(a[0]), rad(a[1]), rad(b[0]), rad(b[1])];
-  const y = Math.sin(l2 - l1) * Math.cos(p2);
-  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(l2 - l1);
-  return (deg(Math.atan2(y, x)) + 360) % 360;
+function arc(a, b) {
+  const A = vec(a), B = vec(b);
+  return Math.acos(Math.max(-1, Math.min(1, A[0] * B[0] + A[1] * B[1] + A[2] * B[2])));
 }
 const EARTH_KM = 6371;
 
@@ -71,55 +64,6 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const norm = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const compass = d => ['U', 'TL', 'T', 'TG', 'S', 'BD', 'B', 'BL'][Math.round(d / 45) % 8];
 
-/* ---------------- Model penerbangan ---------------- */
-const flights = FLIGHTS.map(f => {
-  const A = [AIRPORTS[f.from].lat, AIRPORTS[f.from].lng], B = [AIRPORTS[f.to].lat, AIRPORTS[f.to].lng];
-  const w = arc(A, B), peak = 0.035 + w * 0.055;
-  const alt = t => peak * Math.sin(Math.PI * t);
-  const pts = Array.from({ length: 81 }, (_, i) => { const t = i / 80; return [...slerp(A, B, t), alt(t)]; });
-  const o = { ...f, kind: 'flight', A, B, distKm: w * EARTH_KM, pts, alt };
-  o.path = { kind: 'flight', ref: o, pts };
-  o.marker = { kind: 'flight', ref: o, lat: A[0], lng: A[1], alt: 0, el: null };
-  return o;
-});
-function flightState(f, now) {
-  const t = ((now / HOUR + f.offset) % f.hours) / f.hours;
-  const pos = slerp(f.A, f.B, t), next = slerp(f.A, f.B, Math.min(1, t + 0.004));
-  const phase = Math.min(t / 0.04, (1 - t) / 0.05, 1); // naik/turun di awal & akhir
-  return {
-    t, lat: pos[0], lng: pos[1], alt: f.alt(t), heading: bearing(pos, next),
-    altitudeM: f.cruise * phase, speed: f.speed * (0.55 + 0.45 * phase),
-    remainKm: f.distKm * (1 - t), remainH: f.hours * (1 - t), depAt: now - t * f.hours * HOUR,
-  };
-}
-
-/* ---------------- Model kapal ---------------- */
-const ships = SHIPS.map(s => {
-  const pts = [];
-  for (let i = 0; i < s.wp.length - 1; i++) {
-    const a = s.wp[i], b = s.wp[i + 1], n = Math.max(2, Math.ceil(deg(arc(a, b)) / 1.5));
-    for (let k = 0; k < n; k++) pts.push(slerp(a, b, k / n));
-  }
-  pts.push(s.wp[s.wp.length - 1]);
-  const cum = [0];
-  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + arc(pts[i - 1], pts[i]) * EARTH_KM);
-  const distKm = cum[cum.length - 1];
-  const hours = distKm / 1.852 / s.knots;
-  const o = { ...s, kind: 'ship', pts, cum, distKm, hours };
-  o.path = { kind: 'ship', ref: o, pts: pts.map(p => [p[0], p[1], 0.004]) };
-  o.marker = { kind: 'ship', ref: o, lat: pts[0][0], lng: pts[0][1], alt: 0.006, el: null };
-  return o;
-});
-function shipState(s, now) {
-  const t = ((now / HOUR + s.offset) % s.hours) / s.hours;
-  const d = t * s.distKm;
-  let i = 1;
-  while (i < s.cum.length - 1 && s.cum[i] < d) i++;
-  const seg = (d - s.cum[i - 1]) / Math.max(1e-6, s.cum[i] - s.cum[i - 1]);
-  const pos = slerp(s.pts[i - 1], s.pts[i], seg);
-  return { t, lat: pos[0], lng: pos[1], heading: bearing(s.pts[i - 1], s.pts[i]), remainKm: s.distKm - d, remainH: s.hours * (1 - t), depAt: now - t * s.hours * HOUR };
-}
-
 /* ---------------- Cuaca ---------------- */
 const cities = CITIES.map(c => {
   const o = { ...c, kind: 'city', wx: null, idx: null };
@@ -131,9 +75,9 @@ const cities = CITIES.map(c => {
 const state = { mode: 'overview', selected: null, rotate: !reduceMotion && settings.rotate, wxCountries: null, live: null, wxAt: null, filter: null, countries: null, countriesAt: 0 };
 
 const MODES = {
-  overview: { eyebrow: 'Monitor transportasi global', title: 'Rute dunia, dalam satu globe.', lede: 'Perwakilan pesawat, kapal, dan cuaca hari ini. Pilih menu untuk fokus ke satu jenis.', pov: { lat: 18, lng: 70, altitude: 1.85 }, cloud: 0.7 },
-  flights: { eyebrow: 'Rute pesawat', title: 'Penerbangan komersial antarbenua.', lede: 'Garis lengkung adalah rute great-circle, titik kecil adalah pesawat live OpenSky. Cari negara untuk melihat pesawat komersialnya.', pov: { lat: 32, lng: 40, altitude: 1.9 }, cloud: 0.2 },
-  ships: { eyebrow: 'Rute kapal', title: 'Kapal dagang di koridor utama.', lede: 'Jalur mengikuti selat dan terusan pelayaran dunia. Cari perusahaan untuk melihat armadanya.', pov: { lat: 12, lng: 95, altitude: 1.8 }, cloud: 0.18 },
+  overview: { eyebrow: 'Monitor transportasi global', title: 'Lalu lintas dunia, dalam satu globe.', lede: 'Pesawat live, kapal live, dan cuaca saat ini. Pilih menu untuk fokus ke satu jenis.', pov: { lat: 18, lng: 70, altitude: 1.85 }, cloud: 0.7 },
+  flights: { eyebrow: 'Pesawat', title: 'Pesawat live di seluruh dunia.', lede: 'Ikon adalah posisi asli dari OpenSky, garis adalah rute dari jadwal. Klik pesawat untuk detail, atau cari negara.', pov: { lat: 32, lng: 40, altitude: 1.9 }, cloud: 0.2 },
+  ships: { eyebrow: 'Kapal', title: 'Kapal live di seluruh dunia.', lede: 'Posisi asli dari AIS. Klik kapal untuk melihat jejak yang sudah dilewati.', pov: { lat: 12, lng: 95, altitude: 1.8 }, cloud: 0.18 },
   weather: { eyebrow: 'Cuaca', title: 'Cuaca dan indeks risiko kota.', lede: 'Indeks 0–100 dari kode cuaca, angin, dan curah hujan Open-Meteo. Makin tinggi, makin berat.', pov: { lat: 20, lng: 20, altitude: 1.95 }, cloud: 0.9 },
 };
 
@@ -146,12 +90,6 @@ const globe = new Globe($('#globe'), { animateIn: !reduceMotion })
   .atmosphereColor('#7dd3fc')
   .atmosphereAltitude(0.2)
   .showGraticules(true)
-  // jalur
-  .pathPoints('pts').pathPointLat(p => p[0]).pathPointLng(p => p[1]).pathPointAlt(p => p[2])
-  .pathTransitionDuration(reduceMotion ? 0 : 700)
-  .pathDashLength(p => p.kind === 'flight' ? 0.06 : 0.015)
-  .pathDashGap(p => p.kind === 'flight' ? 0.015 : 0.008)
-  .pathDashAnimateTime(p => reduceMotion ? 0 : (p.kind === 'flight' ? 9000 : 40000))
   // penanda
   .htmlLat('lat').htmlLng('lng').htmlAltitude('alt')
   .htmlElement(d => d.el || (d.el = makeMarker(d)))
@@ -286,18 +224,45 @@ const planeShape = new THREE.Shape();
   [0, -0.85], [-0.38, -0.95], [-0.38, -0.82], [-0.1, -0.62], [-0.13, -0.08], [-0.95, -0.28], [-0.95, -0.12], [-0.13, 0.28], [-0.13, 0.78]]
   .forEach(([x, y], i) => (i ? planeShape.lineTo(x, y) : planeShape.moveTo(x, y)));
 const MAX_PLANES = 8000;
-const planeMesh = new THREE.InstancedMesh(new THREE.ShapeGeometry(planeShape), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }), MAX_PLANES);
+const planeMesh = new THREE.InstancedMesh(new THREE.ShapeGeometry(planeShape), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, transparent: true }), MAX_PLANES);
 planeMesh.count = 0;
 planeMesh.frustumCulled = false;
 planeMesh.raycast = () => {}; // klik diteruskan ke globe (pickNearest)
 planeMesh.visible = false;
 globe.scene().add(planeMesh);
+/* ikon kapal live (AIS): haluan menunjuk arah kapal */
+// ikon dilukis di kanvas: putih = warna jenis kapal (dikalikan warna instance), gelap = garis tepi & anjungan
+function boatTexture() {
+  const cv = document.createElement('canvas'); cv.width = 64; cv.height = 128;
+  const c = cv.getContext('2d');
+  c.beginPath(); // lambung: haluan lancip, buritan membulat
+  c.moveTo(32, 3); c.bezierCurveTo(50, 22, 56, 40, 56, 60); c.lineTo(54, 112);
+  c.quadraticCurveTo(52, 125, 32, 125); c.quadraticCurveTo(12, 125, 10, 112);
+  c.lineTo(8, 60); c.bezierCurveTo(8, 40, 14, 22, 32, 3); c.closePath();
+  c.fillStyle = '#fff'; c.fill(); c.lineWidth = 6; c.strokeStyle = '#333'; c.stroke();
+  c.fillStyle = '#b5b5b5'; c.fillRect(19, 46, 26, 36); // palka
+  c.fillStyle = '#444'; c.fillRect(17, 92, 30, 17);    // anjungan
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+const MAX_BOATS = 30000;
+const boatMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.35, 2.7), new THREE.MeshBasicMaterial({ map: boatTexture(), side: THREE.DoubleSide, transparent: true, alphaTest: 0.1 }), MAX_BOATS);
+boatMesh.count = 0;
+boatMesh.frustumCulled = false;
+boatMesh.raycast = () => {};
+boatMesh.visible = false;
+globe.scene().add(boatMesh);
+const boatSize = alt => Math.min(1.1, Math.max(0.012, alt * 0.6));
+let boatAlt = 0, trailAll = null, trailSel = null, routeAll = null, routeSel = null; // diisi setelah makeBorderLayer tersedia
 const _m = new THREE.Matrix4(), _c = new THREE.Color();
 const _n = new THREE.Vector3(), _north = new THREE.Vector3(), _east = new THREE.Vector3(), _dir = new THREE.Vector3(), _x = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
 // ukuran ikon mengikuti jarak kamera supaya di layar tetap ±8–10 px
 const planeSize = alt => Math.min(4.2, Math.max(0.35, alt * 1.9));
 let planeList = [], planeAlt = 0;
-function drawPlanes(list, size = planeSize(globe.pointOfView().altitude)) {
+// ribuan pesawat: ikon diperkecil supaya tidak menyatu jadi gumpalan
+const planeScale = n => n > 1500 ? 0.32 : n > 400 ? 0.6 : 1;
+function drawPlanes(list, size = planeSize(globe.pointOfView().altitude) * planeScale(list.length)) {
   planeList = list; planeAlt = globe.pointOfView().altitude;
   const n = Math.min(list.length, MAX_PLANES);
   for (let i = 0; i < n; i++) {
@@ -317,6 +282,82 @@ function drawPlanes(list, size = planeSize(globe.pointOfView().altitude)) {
   planeMesh.instanceMatrix.needsUpdate = true;
   if (planeMesh.instanceColor) planeMesh.instanceColor.needsUpdate = true;
   planeMesh.visible = n > 0;
+}
+// Halaman Kapal menampilkan 70% kapal. Yang terpencil selalu tampil; yang dikurangi hanya gerombolan
+// terpadat (per kotak ±11 km), dengan kapal yang sedang berlayar didahulukan.
+const BOAT_SHOW = 0.7, BOAT_CELL = 0.1;
+function thinShips(list) {
+  const cells = new Map();
+  for (const x of list) {
+    const k = Math.floor(x.lat / BOAT_CELL) + ':' + Math.floor(x.lng / BOAT_CELL);
+    if (!cells.has(k)) cells.set(k, []);
+    cells.get(k).push(x);
+  }
+  const groups = [...cells.values()], target = Math.ceil(list.length * BOAT_SHOW);
+  const total = cap => groups.reduce((a, g) => a + Math.min(cap, g.length), 0);
+  let lo = 1, hi = list.length; // batas isi per kotak terkecil yang masih memenuhi 90%
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (total(mid) >= target) hi = mid; else lo = mid + 1; }
+  let extra = total(lo) - target;
+  return groups.flatMap(g => {
+    let n = Math.min(lo, g.length);
+    if (extra > 0 && g.length >= lo && n > 1) { n--; extra--; }
+    return n === g.length ? g : [...g].sort((a, b) => (b.knots || 0) - (a.knots || 0) || a.mmsi - b.mmsi).slice(0, n);
+  });
+}
+function drawBoats() {
+  const list = state.ais?.shown || [], n = Math.min(list.length, MAX_BOATS);
+  boatAlt = globe.pointOfView().altitude;
+  const size = boatSize(boatAlt);
+  for (let i = 0; i < n; i++) {
+    const x = list[i], p = globe.getCoords(x.lat, x.lng, 0.006);
+    _n.set(p.x, p.y, p.z).normalize();
+    _north.copy(_up).addScaledVector(_n, -_up.dot(_n)).normalize();
+    _east.crossVectors(_north, _n);
+    const h = rad(x.hdg);
+    _dir.copy(_north).multiplyScalar(Math.cos(h)).addScaledVector(_east, Math.sin(h));
+    _x.crossVectors(_dir, _n);
+    _m.makeBasis(_x.multiplyScalar(size), _dir.multiplyScalar(size), _n);
+    _m.setPosition(p.x, p.y, p.z);
+    boatMesh.setMatrixAt(i, _m);
+    boatMesh.setColorAt(i, _c.set(shipKind(x.type).color));
+  }
+  boatMesh.count = n;
+  boatMesh.instanceMatrix.needsUpdate = true;
+  if (boatMesh.instanceColor) boatMesh.instanceColor.needsUpdate = true;
+  boatMesh.visible = n > 0;
+}
+// garis jejak yang sudah dilewati: potongan [lat, lng, ...] → segmen 3D
+function trailSegments(t, alt, pos, col) {
+  for (let i = 0; i + 3 < t.length; i += 2) {
+    if (Math.abs(t[i + 1] - t[i + 3]) > 180) continue;
+    const a = globe.getCoords(t[i], t[i + 1], alt), b = globe.getCoords(t[i + 2], t[i + 3], alt);
+    pos.push(a.x, a.y, a.z, b.x, b.y, b.z);
+    col?.push(_c.r, _c.g, _c.b, _c.r, _c.g, _c.b);
+  }
+}
+function setTrail(layer, pos, col) {
+  layer.geometry.dispose();
+  layer.geometry = new layer.geometry.constructor();
+  if (pos.length) { layer.geometry.setPositions(pos); if (col) layer.geometry.setColors(col); }
+  layer.visible = pos.length > 0;
+}
+// Kapal perwakilan: riwayat 24 jam. Halaman Kapal juga: jejak rekaman semua kapal yang tampil.
+// Kapal terpilih: garis tebal, yang lain dipudarkan.
+function drawTrail() {
+  const sel = state.selected?.kind === 'ais' ? state.selected : null, pos = [], col = [];
+  const featured = new Set(picks.ships.map(x => x.mmsi));
+  for (const x of picks.ships) { _c.set(shipKind(x.type).color); for (const t of x.info?.segments || []) trailSegments(t, 0.0062, pos, col); }
+  if (state.mode === 'ships') for (const x of state.ais?.shown || []) {
+    if (!x.trail || featured.has(x.mmsi)) continue;
+    _c.set(shipKind(x.type).color); trailSegments(x.trail, 0.0062, pos, col);
+  }
+  trailAll.material.opacity = sel ? 0.2 : 0.85;
+  setTrail(trailAll, pos, col);
+  const own = [];
+  for (const t of sel?.info?.segments || []) trailSegments(t, 0.0065, own);
+  if (own.length) trailSel.material.color.set(THEME.dark ? '#fde047' : '#0f172a');
+  setTrail(trailSel, own);
+  boatMesh.material.opacity = sel ? 0.22 : 1;
 }
 /* batas wilayah: cincin [lng, lat, ...] → pasangan titik 3D */
 function makeBorderLayer(width, order) {
@@ -344,6 +385,14 @@ function setBorderRings(layer, rings, alt) {
 }
 const countryBorders = makeBorderLayer(1.4, 2);
 const adm1Borders = makeBorderLayer(2, 3);
+routeAll = makeBorderLayer(1, 2);
+routeAll.material.vertexColors = true;
+routeSel = makeBorderLayer(3, 6);
+routeSel.material.opacity = 1;
+trailAll = makeBorderLayer(2, 4);
+trailAll.material.vertexColors = true;
+trailSel = makeBorderLayer(3.5, 5);
+trailSel.material.opacity = 1;
 fetch('/api/borders').then(r => r.ok ? r.json() : Promise.reject())
   .then(d => {
     landRings = d.rings;
@@ -363,6 +412,7 @@ let cloudTarget = cloudMat.opacity;
     const a = globe.pointOfView().altitude;
     if (Math.abs(a - planeAlt) / planeAlt > 0.06) drawPlanes(planeList);
   }
+  if (boatMesh.visible && Math.abs(globe.pointOfView().altitude - boatAlt) / boatAlt > 0.06) drawBoats();
   requestAnimationFrame(spin);
 })();
 
@@ -378,16 +428,12 @@ function makeMarker(d) {
   const b = document.createElement('button');
   b.type = 'button';
   const r = d.ref;
-  if (d.kind === 'flight') {
+  if (d.kind === 'live') {
     b.className = 'mk mk-plane';
-    b.innerHTML = `<span class="mk-ico">${ICON.plane}</span><span class="mk-tag">${r.id}</span>`;
-    b.setAttribute('aria-label', `Pesawat ${r.id}, ${r.from} ke ${r.to}`);
-  } else if (d.kind === 'live') {
-    b.className = 'mk mk-live is-selected';
     b.innerHTML = `<span class="mk-ico">${ICON.plane}</span><span class="mk-tag">${esc(r.cs)}</span>`;
     b.querySelector('svg').style.transform = `rotate(${r.hdg}deg)`;
     b.setAttribute('aria-label', `Pesawat ${r.cs}`);
-    b.addEventListener('click', e => e.stopPropagation());
+    b.addEventListener('click', e => { e.stopPropagation(); selectLive(r); });
     return b;
   } else if (d.kind === 'region') {
     b.className = 'mk mk-wx is-compact' + (r.national ? ' is-national' : '');
@@ -400,10 +446,12 @@ function makeMarker(d) {
     b.setAttribute('aria-label', `Cuaca dekat bandara ${r.name}`);
     b.addEventListener('click', e => { e.stopPropagation(); select(r.regions[0], { fromGlobe: true }); });
     return b;
-  } else if (d.kind === 'ship') {
+  } else if (d.kind === 'ais') {
     b.className = 'mk mk-ship';
-    b.innerHTML = `<span class="mk-ico">${ICON.ship}</span><span class="mk-tag">${r.name.replace(/^M[VT] /, '')}</span>`;
-    b.setAttribute('aria-label', `Kapal ${r.name}, ${PORTS[r.from]} ke ${PORTS[r.to]}`);
+    b.innerHTML = `<span class="mk-ico">${ICON.ship}</span><span class="mk-tag">${esc(r.name)}</span>`;
+    b.setAttribute('aria-label', `Kapal ${r.name}`);
+    b.addEventListener('click', e => { e.stopPropagation(); selectShip(r); });
+    return b;
   } else {
     b.className = 'mk mk-wx';
     b.innerHTML = `<span class="wx-bubble">${ICON.cloud}</span><span class="mk-tag">${r.name}</span>`;
@@ -428,40 +476,84 @@ function paintWeatherMarker(c) {
 function visible() {
   const m = state.mode;
   return {
-    flights: m === 'overview' ? flights.filter(f => f.featured) : m === 'flights' ? flights : [],
-    ships: m === 'overview' ? ships.filter(s => s.featured) : m === 'ships' ? (state.filter?.type === 'company' ? ships.filter(s => s.company === state.filter.key) : ships) : [],
     cities: m === 'overview' ? cities.filter(c => c.home) : m === 'weather' && !state.filter ? cities : [],
   };
 }
 
-function pathColor(p) {
-  const sel = state.selected;
-  const dim = sel && sel !== p.ref;
-  if (p.kind === 'flight') return dim ? rgba(THEME.sky, 0.22) : [rgba(THEME.sky, 0.95), rgba(THEME.primary, 0.95)];
-  return dim ? rgba(THEME.ship, 0.2) : rgba(THEME.ship, 0.9);
-}
-function pathStroke(p) {
-  const on = state.selected === p.ref;
-  return p.kind === 'flight' ? (on ? 2.6 : 1.3) : (on ? 3 : 1.8);
-}
-
 function renderLayers() {
   const f = state.filter;
+  boatMesh.visible = false;
+  if (trailSel) trailSel.visible = trailAll.visible = routeAll.visible = routeSel.visible = false;
+  planeMesh.material.opacity = 1;
   adm1Borders.visible = f?.type === 'wxcountry' && f.adm1Key === f.key && adm1Borders.userData.count > 0;
   if (f?.type === 'country') return renderCountryLayers();
   if (state.filter?.type === 'wxcountry') return renderWxCountryLayers();
   globe.arcsData([]);
   planeMesh.visible = false; planeList = [];
   const v = visible();
-  globe.pathsData([...v.flights.map(f => f.path), ...v.ships.map(s => s.path)])
-    .pathColor(p => pathColor(p)).pathStroke(p => pathStroke(p));
-  globe.htmlElementsData([...v.flights.map(f => f.marker), ...v.ships.map(s => s.marker), ...v.cities.map(c => c.marker)]);
-  globe.pointsData(state.mode === 'flights' && state.live ? state.live.points : []);
+  const sel = state.selected, featured = state.mode === 'overview' ? [...picks.planes, ...picks.ships] : [];
+  if ((sel?.kind === 'ais' || sel?.kind === 'live') && !featured.includes(sel)) featured.push(sel);
+  globe.htmlElementsData([...v.cities.map(c => c.marker), ...featured.map(x => x.marker)]);
+  // Ikhtisar hanya memakai penanda kapal perwakilan; seluruh kapal cuma di halaman Kapal
+  if (state.mode === 'ships' && !f) drawBoats();
+  if ((state.mode === 'ships' || state.mode === 'overview') && !f) drawTrail();
+  globe.pointsData([]);
+  // Ikhtisar hanya pesawat sorotan; seluruh pesawat (90%) cuma di halaman Pesawat
+  if (state.mode === 'flights' && state.live) { drawPlanes(state.live.planes); planeMesh.material.opacity = sel?.kind === 'live' ? 0.3 : 1; }
+  drawRoutes();
   cloudTarget = MODES[state.mode].cloud;
   refreshMarkerClasses();
 }
+// garis rute great-circle asal → tujuan (dari jadwal), satu geometri untuk ribuan rute
+const airlineHex = new Map();
+// 12 maskapai terbanyak dapat warna yang jelas berbeda; sisanya warna tetap dari kodenya
+const TOP_COLORS = ['#facc15', '#3b82f6', '#ef4444', '#22c55e', '#f97316', '#a855f7', '#06b6d4', '#ec4899', '#84cc16', '#f43f5e', '#14b8a6', '#e879f9'];
+let topAirlineColor = new Map();
+function airlineHue(code) {
+  if (!code) return '#94a3b8'; // bukan maskapai / tidak diketahui
+  if (topAirlineColor.has(code)) return topAirlineColor.get(code);
+  if (!airlineHex.has(code)) {
+    let h = 0;
+    for (const ch of code) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    const hue = (h * 0.618033988749895) % 1;
+    airlineHex.set(code, '#' + new THREE.Color().setHSL(hue, 0.85, 0.52).getHexString());
+  }
+  return airlineHex.get(code);
+}
+function routeLine(A, B, pos, via, col) {
+  const pts = via ? [[A[3], A[4]], via, [B[3], B[4]]] : [[A[3], A[4]], [B[3], B[4]]];
+  for (let k = 0; k + 1 < pts.length; k++) {
+    const a = pts[k], b = pts[k + 1], n = Math.max(2, Math.ceil(deg(arc(a, b)) / 1.5));
+    let p = globe.getCoords(a[0], a[1], 0.015);
+    for (let i = 1; i <= n; i++) {
+      const c = slerp(a, b, i / n), q = globe.getCoords(c[0], c[1], 0.015);
+      pos.push(p.x, p.y, p.z, q.x, q.y, q.z); p = q;
+      col?.push(_c.r, _c.g, _c.b, _c.r, _c.g, _c.b);
+    }
+  }
+}
+function drawRoutes() {
+  if (state.filter || !state.live) return;
+  const ap = state.live.airports, sel = state.selected?.kind === 'live' ? state.selected : null;
+  const list = state.mode === 'flights' ? state.live.planes : state.mode === 'overview' ? picks.planes : [];
+  const pos = [], col = [], seen = new Set();
+  for (const x of list) {
+    if (!x.from || x === sel) continue;
+    const k = x.code + '|' + x.from + '>' + x.to;
+    if (seen.has(k)) continue;
+    seen.add(k); _c.set(x.color); routeLine(ap[x.from], ap[x.to], pos, null, col);
+  }
+  routeAll.material.color.set('#ffffff'); // warna dari tiap rute (vertex color)
+  routeAll.material.opacity = sel ? 0.05 : state.mode === 'overview' ? 0.9 : 0.2;
+  routeAll.material.linewidth = state.mode === 'overview' ? 2.2 : 1;
+  setTrail(routeAll, pos, col);
+  const own = [];
+  if (sel?.from && ap[sel.from] && ap[sel.to]) routeLine(ap[sel.from], ap[sel.to], own, [sel.lat, sel.lng]);
+  if (sel) routeSel.material.color.set(sel.color);
+  setTrail(routeSel, own);
+}
 function refreshMarkerClasses() {
-  for (const o of [...flights, ...ships, ...cities]) {
+  for (const o of [...cities, ...picks.planes, ...picks.ships, ...(['ais', 'live'].includes(state.selected?.kind) ? [state.selected] : [])]) {
     const el = o.marker.el; if (!el) continue;
     el.classList.toggle('is-selected', state.selected === o);
     el.classList.toggle('is-dim', !!state.selected && state.selected !== o && state.selected.kind === o.kind);
@@ -479,22 +571,9 @@ function refreshMarkerClasses() {
   }
 }
 
-/* ---------------- Tick: gerakkan pesawat & kapal ---------------- */
+/* ---------------- Jam ---------------- */
 function tick() {
-  const now = Date.now();
-  for (const f of flights) {
-    const s = flightState(f, now);
-    f.marker.lat = s.lat; f.marker.lng = s.lng; f.marker.alt = s.alt;
-    const ico = f.marker.el?.querySelector('.mk-ico svg');
-    if (ico) ico.style.transform = `rotate(${s.heading}deg)`;
-  }
-  for (const sh of ships) {
-    const s = shipState(sh, now);
-    sh.marker.lat = s.lat; sh.marker.lng = s.lng;
-  }
-  globe.htmlElementsData([...globe.htmlElementsData()]);
-  $('#clock').textContent = fmtTime(now);
-  if (state.selected && (state.selected.kind === 'flight' || state.selected.kind === 'ship')) renderDetail();
+  $('#clock').textContent = fmtTime(Date.now());
 }
 
 /* ---------------- Mode & seleksi ---------------- */
@@ -515,43 +594,27 @@ function setMode(mode, { keepHash = false } = {}) {
 }
 
 function select(obj, { fromGlobe = false } = {}) {
-  const want = obj.kind === 'flight' ? 'flights' : obj.kind === 'ship' ? 'ships' : 'weather'; // city & region
+  const want = 'weather'; // hanya kota & daerah
   if (state.mode !== want) setMode(want);
   openPanel();
   state.selected = obj;
   controls.autoRotate = false;
   const m = obj.marker;
   globe.pointOfView({ lat: m.lat, lng: m.lng, altitude: obj.kind === 'region' ? 0.55 : obj.kind === 'city' ? 1.3 : 1.5 }, reduceMotion ? 0 : 1100);
-  globe.pathColor(p => pathColor(p)).pathStroke(p => pathStroke(p));
   refreshMarkerClasses();
   renderPanel();
   if (!fromGlobe && matchMedia('(max-width: 860px)').matches) stage.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
 }
 function clearSelection() {
-  const wasLive = state.selected?.kind === 'live';
+  const wasLive = ['live', 'ais', 'plane'].includes(state.selected?.kind);
   state.selected = null;
   if (wasLive) renderLayers();
-  globe.pathColor(p => pathColor(p)).pathStroke(p => pathStroke(p));
   refreshMarkerClasses();
   controls.autoRotate = state.rotate && !state.filter;
   renderPanel();
 }
 
 /* ---------------- Panel ---------------- */
-function itemFlight(f) {
-  const s = flightState(f, Date.now());
-  return `<li><button type="button" class="item" data-kind="flight" data-id="${f.id}" aria-current="${state.selected === f}">
-    <span class="ic plane">${ICON.plane}</span>
-    <span><span class="t">${f.id} · ${f.from} → ${f.to}</span><br><span class="s">${f.airline}</span></span>
-    <span class="r">${Math.round(s.t * 100)}%</span></button></li>`;
-}
-function itemShip(sh) {
-  const s = shipState(sh, Date.now());
-  return `<li><button type="button" class="item" data-kind="ship" data-id="${sh.id}" aria-current="${state.selected === sh}">
-    <span class="ic ship">${ICON.ship}</span>
-    <span><span class="t">${sh.name}</span><br><span class="s">${PORTS[sh.from]} → ${PORTS[sh.to]} · ${COMPANIES[sh.company].name}</span></span>
-    <span class="r">${Math.round(s.t * 100)}%</span></button></li>`;
-}
 function itemCity(c) {
   const d = c.wx ? describeWeather(c.wx.weather_code) : null, lv = c.idx != null ? indexLevel(c.idx) : null;
   return `<li><button type="button" class="item" data-kind="city" data-id="${c.name}" aria-current="${state.selected === c}">
@@ -562,23 +625,21 @@ function itemCity(c) {
 
 function renderPanel() {
   if (state.filter?.type === 'country') return renderCountryPanel();
-  if (state.filter?.type === 'company') return renderCompanyPanel();
   if (state.filter?.type === 'wxcountry') return renderWxCountryPanel();
   const m = state.mode;
-  const titles = { overview: ['Sorotan', 'Perwakilan rute hari ini. Klik untuk fokus.'], flights: ['Rute pesawat', `${flights.length} rute antarbenua, posisi diperbarui tiap detik.`], ships: ['Rute kapal', `${ships.length} kapal dagang di koridor utama dunia.`], weather: ['Cuaca kota', `${cities.length} kota, diurutkan dari indeks tertinggi.`] };
+  const titles = { overview: ['Sorotan', 'Kondisi saat ini. Klik untuk fokus.'], flights: ['Pesawat live', 'Posisi asli dari OpenSky, diperbarui tiap 2 menit.'], ships: ['Kapal live', 'Posisi asli dari AIS, diperbarui tiap 3 menit.'], weather: ['Cuaca kota', `${cities.length} kota, diurutkan dari indeks tertinggi.`] };
   $('#panelTitle').textContent = titles[m][0];
   $('#panelSub').textContent = titles[m][1];
   renderDetail();
   let html = '';
   if (m === 'overview') {
-    html += `<div class="list-group"><h3>Pesawat</h3><ul class="list">${flights.filter(f => f.featured).map(itemFlight).join('')}</ul></div>`;
-    html += `<div class="list-group"><h3>Kapal</h3><ul class="list">${ships.filter(s => s.featured).map(itemShip).join('')}</ul></div>`;
+    html += overviewBlock();
+
     html += `<div class="list-group"><h3>Cuaca</h3><ul class="list">${cities.filter(c => c.home).map(itemCity).join('')}</ul></div>`;
   } else if (m === 'flights') {
-    html += `<div class="list-group"><h3>Rute dipantau</h3><ul class="list">${flights.map(itemFlight).join('')}</ul></div>`;
     html += liveBlock();
   } else if (m === 'ships') {
-    html += `<div class="list-group"><h3>Kapal dipantau</h3><ul class="list">${ships.map(itemShip).join('')}</ul></div>`;
+    html += aisBlock();
   } else {
     const sorted = [...cities].sort((a, b) => (b.idx ?? -1) - (a.idx ?? -1));
     html += `<div class="list-group"><h3>Kota</h3><ul class="list">${sorted.map(itemCity).join('')}</ul></div>`;
@@ -586,12 +647,22 @@ function renderPanel() {
   $('#list').innerHTML = html;
 }
 
+function topAirlines(L) {
+  const n = {};
+  for (const x of L.planes) if (x.code) n[x.code] = (n[x.code] || 0) + 1;
+  const top = Object.entries(n).sort((a, b) => b[1] - a[1]).slice(0, 10), max = top[0]?.[1] || 1;
+  return top.map(([c, k]) => [c, k, L.airlines[c] || c, airlineHue(c), (k / max * 100).toFixed(0)]);
+}
 function liveBlock() {
   const L = state.live;
   if (!L) return `<div class="list-group"><h3>Live OpenSky</h3><p class="empty">${state.liveErr ? 'Data live tidak tersedia. ' + state.liveErr : 'Memuat posisi pesawat live…'}</p></div>`;
   const max = L.top[0]?.[1] || 1;
   return `<div class="list-group"><h3>Live OpenSky · ${fmtNum(L.count)} pesawat</h3>
-    <p class="note" style="margin:0 0 8px">Negara registrasi terbanyak (data ${fmtTime(L.time * 1000)}). Globe menampilkan ${fmtNum(L.sample.length)} titik sampel.</p>
+    <p class="note" style="margin:0 0 8px">Data ${fmtTime(L.time * 1000)}. Globe menampilkan ${fmtNum(L.planes.length)} pesawat (90%); ${fmtNum(L.planes.filter(x => x.from).length)} rutenya diketahui dari jadwal${L.routesLoading ? ' (rute lain masih dimuat)' : ''}. Klik ikon untuk detail.</p>
+    <h3 style="margin-top:12px">Maskapai terbanyak (warna di globe)</h3>
+    <ul class="bars">${topAirlines(L).map(([c, n, name, color, w]) => `<li><span class="c" title="${esc(name)}" style="color:${color}">${esc(name)}</span><span class="bar" style="width:${w}%;background:${color}"></span><span class="n">${fmtNum(n)}</span></li>`).join('')}</ul>
+    <p class="note" style="margin:6px 0 0">Tiap maskapai punya warna sendiri untuk ikon dan garis rutenya. Abu-abu = bukan maskapai atau tidak dikenal.</p>
+    <h3 style="margin-top:12px">Negara registrasi terbanyak</h3>
     <ul class="bars">${L.top.map(([c, n]) => `<li><span class="c" title="${c}">${c}</span><span class="bar" style="width:${(n / max * 100).toFixed(0)}%"></span><span class="n">${fmtNum(n)}</span></li>`).join('')}</ul></div>`;
 }
 
@@ -601,49 +672,8 @@ function renderDetail() {
   const close = `<button type="button" class="dc-close" data-close aria-label="Tutup detail">${ICON.close}</button>`;
   if (o.kind === 'live') { box.innerHTML = liveDetail(o, close); return; }
   if (o.kind === 'region') { box.innerHTML = regionDetail(o, close); return; }
-  if (o.kind === 'flight') {
-    const s = flightState(o, Date.now()), A = AIRPORTS[o.from], B = AIRPORTS[o.to];
-    box.innerHTML = `<article class="detail-card">
-      <div class="dc-top"><div><div class="dc-id">${o.id}</div><div class="dc-name">${o.airline}</div><div class="dc-meta">${o.aircraft}</div></div>${close}</div>
-      <div class="route-line"><div class="end">${o.from}<small>${A.name}</small></div>${ICON.arrow}<div class="end">${o.to}<small>${B.name}</small></div></div>
-      <div class="progress" role="progressbar" aria-label="Progres penerbangan" aria-valuenow="${Math.round(s.t * 100)}" aria-valuemin="0" aria-valuemax="100"><span style="width:${(s.t * 100).toFixed(1)}%"></span></div>
-      <dl class="stats">
-        <div><dt>Progres</dt><dd>${(s.t * 100).toFixed(1)}%</dd></div>
-        <div><dt>Sisa waktu</dt><dd>${fmtDur(s.remainH)}</dd></div>
-        <div><dt>Jarak total</dt><dd>${fmtNum(o.distKm)} km</dd></div>
-        <div><dt>Sisa jarak</dt><dd>${fmtNum(s.remainKm)} km</dd></div>
-        <div><dt>Ketinggian</dt><dd>${fmtNum(s.altitudeM)} m</dd></div>
-        <div><dt>Kecepatan</dt><dd>${fmtNum(s.speed)} km/j</dd></div>
-        <div><dt>Arah</dt><dd>${Math.round(s.heading)}° ${compass(s.heading)}</dd></div>
-        <div><dt>Posisi</dt><dd>${s.lat.toFixed(2)}, ${s.lng.toFixed(2)}</dd></div>
-        <div><dt>Berangkat</dt><dd>${fmtTime(s.depAt)}</dd></div>
-        <div><dt>Perkiraan tiba</dt><dd>${fmtTime(Date.now() + s.remainH * HOUR)}</dd></div>
-      </dl>
-      <p class="note">Rute contoh dengan nomor penerbangan ilustratif. Posisi disimulasikan dari durasi terbang, bukan pelacakan live.</p>
-    </article>`;
-  } else if (o.kind === 'ship') {
-    const s = shipState(o, Date.now());
-    box.innerHTML = `<article class="detail-card">
-      <div class="dc-top"><div><div class="dc-id">${o.name}</div><div class="dc-name">${o.type}</div><div class="dc-meta">Bendera ${o.flag} · ${o.corridor}</div></div>${close}</div>
-      <div class="route-line"><div class="end">${PORTS[o.from]}<small>pelabuhan asal</small></div>${ICON.arrow}<div class="end">${PORTS[o.to]}<small>tujuan</small></div></div>
-      <div class="progress ship" role="progressbar" aria-label="Progres pelayaran" aria-valuenow="${Math.round(s.t * 100)}" aria-valuemin="0" aria-valuemax="100"><span style="width:${(s.t * 100).toFixed(1)}%"></span></div>
-      <dl class="stats">
-        <div><dt>Progres</dt><dd>${(s.t * 100).toFixed(1)}%</dd></div>
-        <div><dt>Sisa waktu</dt><dd>${fmtDur(s.remainH)}</dd></div>
-        <div><dt>Jarak total</dt><dd>${fmtNum(o.distKm / 1.852)} nm</dd></div>
-        <div><dt>Sisa jarak</dt><dd>${fmtNum(s.remainKm / 1.852)} nm</dd></div>
-        <div><dt>Kecepatan</dt><dd>${o.knots} knot</dd></div>
-        <div><dt>Arah</dt><dd>${Math.round(s.heading)}° ${compass(s.heading)}</dd></div>
-        <div><dt>Operator</dt><dd>${COMPANIES[o.company].name}</dd></div>
-        <div><dt>Negara operator</dt><dd>${COMPANIES[o.company].country}</dd></div>
-        <div><dt>Muatan</dt><dd>${o.cargo}</dd></div>
-        <div><dt>Posisi</dt><dd>${s.lat.toFixed(2)}, ${s.lng.toFixed(2)}</dd></div>
-        <div><dt>Durasi total</dt><dd>${(o.hours / 24).toFixed(1)} hari</dd></div>
-        <div><dt>Perkiraan tiba</dt><dd>${new Date(Date.now() + s.remainH * HOUR).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' })}</dd></div>
-      </dl>
-      <p class="note">Nama kapal fiktif dengan operator contoh (perusahaan nyata). Posisi disimulasikan sepanjang koridor pelayaran umum, karena data AIS live yang terbuka biasanya butuh kunci API.</p>
-    </article>`;
-  } else {
+  if (o.kind === 'ais') { box.innerHTML = aisDetail(o, close); return; }
+  {
     if (!o.wx) { box.innerHTML = `<article class="detail-card"><div class="dc-top"><div class="dc-id">${o.name}</div>${close}</div><p class="note">Data cuaca belum tersedia.</p></article>`; return; }
     const d = describeWeather(o.wx.weather_code), lv = indexLevel(o.idx);
     box.innerHTML = `<article class="detail-card">
@@ -665,9 +695,8 @@ function renderDetail() {
 
 /* ---------------- Dashboard ---------------- */
 function renderKpis() {
-  $('#kFlights').textContent = flights.length;
-  $('#kShips').textContent = ships.length;
-  $('#kShipsSub').textContent = `${new Set(ships.map(s => s.corridor.split(' · ')[0])).size} koridor pelayaran`;
+  $('#kShips').textContent = state.ais ? fmtNum(state.ais.ships.length) : state.aisErr ? '–' : '…';
+  $('#kShipsSub').textContent = state.ais ? 'AIS · Open Waters' : state.aisErr ? 'data tidak tersedia' : 'memuat AIS';
   if (state.live) {
     $('#kLive').textContent = fmtNum(state.live.count);
     $('#kLiveSub').textContent = `OpenSky · ${fmtTime(state.live.time * 1000)}`;
@@ -715,8 +744,21 @@ async function loadLive() {
   try {
     const res = await fetch('/api/opensky');
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
-    state.live = await res.json(); state.liveErr = null;
-    state.live.points = state.live.sample.map(r => ({ lat: r[3], lng: r[2] }));
+    const d = await res.json();
+    d.planes = d.planes.map(([cs, hex, lat, lng, altM, kmh, hdg, code, type, reg, from, to, country]) => {
+      const x = { kind: 'live', cs: cs || hex, hex, lat, lng, altM, kmh, hdg, code, type, reg, from, to, country };
+      x.airline = d.airlines[code] || (code ? code : 'Bukan maskapai / tidak diketahui');
+      x.desc = d.types[type] || type || '';
+      x.marker = { kind: 'live', ref: x, lat, lng, alt: 0.03, el: null };
+      return x;
+    });
+    const count = {};
+    for (const x of d.planes) if (x.code) count[x.code] = (count[x.code] || 0) + 1;
+    topAirlineColor = new Map(Object.entries(count).sort((a, b) => b[1] - a[1]).slice(0, TOP_COLORS.length).map(([c], i) => [c, TOP_COLORS[i]]));
+    for (const x of d.planes) x.color = airlineHue(x.code);
+    state.live = d; state.liveErr = null;
+    if (state.selected?.kind === 'live' && !state.filter) state.selected = d.planes.find(x => x.hex === state.selected.hex) || state.selected;
+    pickPlanes();
     setBadge('#sOpenSky', true, 'live');
   } catch (e) {
     state.liveErr = location.protocol === 'file:' ? 'Buka lewat "node server.js" supaya proxy OpenSky aktif.' : String(e.message || e);
@@ -724,10 +766,165 @@ async function loadLive() {
     if (!state.live) { $('#kLive').textContent = '–'; $('#kLiveSub').textContent = 'OpenSky tidak terjangkau'; }
   }
   renderKpis();
-  if (state.mode === 'flights' && !state.filter) { globe.pointsData(state.live ? state.live.points : []); if (!state.selected) renderPanel(); else $('#list').querySelector('.list-group:last-child').outerHTML = liveBlock(); }
+  if ((state.mode === 'flights' || state.mode === 'overview') && !state.filter) { renderLayers(); renderPanel(); }
 }
 
-/* ---------------- Filter: negara (pesawat) & perusahaan (kapal) ---------------- */
+/* ---------------- Sorotan Ikhtisar: pesawat & kapal asli dari negara berbeda ---------------- */
+const PICKS = 6;
+const PLANE_COUNTRIES = ['Indonesia', 'United States', 'China', 'United Kingdom', 'Japan', 'Singapore', 'Australia', 'India', 'Brazil', 'United Arab Emirates', 'Germany', 'Turkey'];
+const SHIP_FLAGS = ['ID', 'SG', 'CN', 'JP', 'NL', 'NO', 'AU', 'US', 'GB', 'BR', 'PA', 'LR'];
+let picks = { planes: [], ships: [] };
+
+// satu per negara; pilihan lama dipertahankan selama masih terdengar supaya daftar tidak loncat-loncat
+function choose6(list, order, group, id, old) {
+  const out = [];
+  for (const g of order) {
+    if (out.length === PICKS) break;
+    const same = list.filter(x => group(x) === g);
+    const x = same.find(c => old.some(o => id(o) === id(c))) || same[0];
+    if (x) out.push(x);
+  }
+  return out;
+}
+function pickPlanes() {
+  // penerbangan maskapai yang sedang jelajah, utamakan yang rutenya diketahui
+  const list = (state.live?.planes || []).filter(x => x.code && x.altM > 3000).sort((a, b) => !!b.from - !!a.from);
+  picks.planes = choose6(list, PLANE_COUNTRIES, x => x.country, x => x.hex, picks.planes);
+}
+function pickShips() {
+  const list = (state.ais?.ships || [])
+    .filter(x => x.knots > 3 && !x.name.startsWith('MMSI ') && x.type >= 60 && x.type < 90); // penumpang, kargo, tanker yang sedang berlayar
+  const old = picks.ships;
+  picks.ships = choose6(list, SHIP_FLAGS, x => x.flag, x => x.mmsi, old);
+  for (const x of picks.ships) x.info ||= old.find(o => o.mmsi === x.mmsi)?.info || null;
+  loadPickTrails();
+}
+
+// riwayat 24 jam untuk kapal perwakilan (6 permintaan tiap pembaruan)
+async function loadPickTrails() {
+  await Promise.all(picks.ships.map(async x => {
+    try {
+      const res = await fetch('/api/ship?mmsi=' + String(x.mmsi).padStart(9, '0'));
+      if (res.ok) x.info = await res.json();
+    } catch { /* tanpa jejak, penandanya tetap tampil */ }
+  }));
+  if ((state.mode === 'ships' || state.mode === 'overview') && !state.filter) drawTrail();
+}
+
+function overviewBlock() {
+  const ap = state.live?.airports || {};
+  const planes = picks.planes.map(x => `<li><button type="button" class="item" data-kind="live" data-id="${esc(x.hex)}" aria-current="${state.selected === x}">
+    <span class="ic plane"><span style="display:grid;transform:rotate(${x.hdg}deg)">${ICON.plane}</span></span>
+    <span><span class="t">${esc(x.cs)}${x.from ? ` · ${esc(apCode(ap, x.from))} → ${esc(apCode(ap, x.to))}` : ''}</span><br><span class="s">${esc(x.airline)} · ${esc(countryLabel(x.country))}</span></span>
+    <span class="r">${fmtNum(x.altM)} m</span></button></li>`).join('');
+  const boats = picks.ships.map(x => `<li><button type="button" class="item" data-kind="ais" data-id="${x.mmsi}" aria-current="${state.selected === x}">
+    <span class="ic ship" style="color:${shipKind(x.type).color}">${ICON.ship}</span>
+    <span><span class="t">${esc(x.name)}</span><br><span class="s">Bendera ${esc(regionName(x.flag))} · ${shipKind(x.type).label}</span></span>
+    <span class="r">${x.knots.toFixed(1)} kn</span></button></li>`).join('');
+  const wait = (err, what) => `<p class="empty">${err ? 'Data ' + what + ' live tidak tersedia.' : 'Memuat posisi ' + what + '…'}</p>`;
+  return `<div class="list-group"><h3>Pesawat</h3>${planes ? `<ul class="list">${planes}</ul>` : wait(state.liveErr, 'pesawat')}<button type="button" class="more" data-open-flights>Lihat semua pesawat</button></div>
+    <div class="list-group"><h3>Kapal</h3>${boats ? `<ul class="list">${boats}</ul>` : wait(state.aisErr, 'kapal')}<button type="button" class="more" data-open-ships>Lihat semua kapal</button></div>`;
+}
+
+/* ---------------- Kapal live: Open Waters AIS ---------------- */
+const SHIP_KINDS = [
+  { label: 'Kargo', color: '#15803d', match: t => t >= 70 && t < 80 },
+  { label: 'Tanker', color: '#dc2626', match: t => t >= 80 && t < 90 },
+  { label: 'Penumpang', color: '#7c3aed', match: t => t >= 60 && t < 70 },
+  { label: 'Tunda & pandu', color: '#d97706', match: t => [31, 32, 50, 52].includes(t) },
+  { label: 'Ikan', color: '#0891b2', match: t => t === 30 },
+  { label: 'Lainnya / tak diketahui', color: '#64748b', match: () => true },
+];
+const shipKind = t => SHIP_KINDS.find(k => k.match(t));
+const SHIP_VIEWS = { id: { lat: -2, lng: 116, altitude: 0.75 }, world: { lat: 12, lng: 95, altitude: 1.8 } };
+const inIndonesia = x => x.lat >= -11 && x.lat <= 9 && x.lng >= 95 && x.lng <= 141;
+
+async function loadShips() {
+  try {
+    const res = await fetch('/api/ships');
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
+    const d = await res.json();
+    const list = d.ships.map(([mmsi, name, lat, lng, knots, hdg, type, at, flag, trail]) => {
+      const x = { kind: 'ais', mmsi, name: name || 'MMSI ' + mmsi, lat, lng, knots, hdg, type, at, flag, trail, info: null, infoErr: null };
+      x.marker = { kind: 'ais', ref: x, lat, lng, alt: 0.008, el: null };
+      return x;
+    });
+    state.ais = { time: d.time, ships: list, shown: thinShips(list) }; state.aisErr = null;
+    const old = state.selected?.kind === 'ais' ? state.selected : null;
+    if (old) {
+      const now = list.find(x => x.mmsi === old.mmsi);
+      if (now) { now.info = old.info; state.selected = now; }
+    }
+    pickShips();
+    setBadge('#sAis', true, 'live');
+  } catch (e) {
+    state.aisErr = location.protocol === 'file:' ? 'Buka lewat "node server.js" supaya data kapal aktif.' : String(e.message || e);
+    setBadge('#sAis', false, 'offline');
+  }
+  renderKpis();
+  if ((state.mode === 'ships' || state.mode === 'overview') && !state.filter) { renderLayers(); renderPanel(); }
+}
+
+function aisBlock() {
+  const L = state.ais;
+  if (!L) return `<div class="list-group"><h3>Kapal live</h3><p class="empty">${state.aisErr ? 'Data kapal live tidak tersedia. ' + esc(state.aisErr) : 'Memuat posisi kapal sedunia…'}</p></div>`;
+  const count = SHIP_KINDS.map(k => [k, L.ships.filter(x => shipKind(x.type) === k).length]);
+  const local = L.ships.filter(inIndonesia);
+  const top = [...local].sort((a, b) => (b.knots ?? -1) - (a.knots ?? -1)).slice(0, 30);
+  return `<div class="list-group"><h3>Kapal live · ${fmtNum(L.ships.length)} kapal</h3>
+    <p class="note" style="margin:0 0 8px">Posisi AIS asli (data ${fmtTime(L.time)}), termasuk ${fmtNum(local.length)} di Indonesia & sekitarnya. Di luar itu dijarangkan. Globe menampilkan ${fmtNum(L.shown.length)} (70%); gerombolan yang sangat padat disederhanakan. Klik kapal untuk melihat jejaknya.</p>
+    <button type="button" class="more" data-view="id">Lihat Indonesia</button>
+    <button type="button" class="more" data-view="world">Lihat dunia</button>
+    <ul class="bars">${count.map(([k, n]) => `<li><span class="c" style="color:${k.color}">${k.label}</span><span class="bar" style="width:${(n / (L.ships.length || 1) * 100).toFixed(0)}%"></span><span class="n">${fmtNum(n)}</span></li>`).join('')}</ul></div>
+    <div class="list-group"><h3>Tercepat di Indonesia & sekitarnya</h3><ul class="list">${top.map(x => `<li><button type="button" class="item" data-kind="ais" data-id="${x.mmsi}" aria-current="${state.selected === x}">
+      <span class="ic ship" style="color:${shipKind(x.type).color}">${ICON.ship}</span>
+      <span><span class="t">${esc(x.name)}</span><br><span class="s">${shipKind(x.type).label}</span></span>
+      <span class="r">${x.knots?.toFixed(1) ?? '–'} kn</span></button></li>`).join('')}</ul></div>`;
+}
+
+function aisDetail(x, close) {
+  const i = x.info;
+  const trail = x.infoErr ? 'Detail dan jejak tidak bisa diambil: ' + x.infoErr
+    : !i ? 'Mengambil detail dan jejak…'
+    : i.segments.length ? `Garis = jejak yang sudah dilewati sejak ${new Date(i.since).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', timeZone: 'UTC' })} ${fmtTime(Date.parse(i.since))} (maks 24 jam), bukan rute rencana.`
+    : 'Belum ada jejak: kapal diam atau baru sekali terdengar.';
+  return `<article class="detail-card">
+    <div class="dc-top"><div><div class="dc-id">${esc(x.name)}</div><div class="dc-name">${shipKind(x.type).label}</div><div class="dc-meta">MMSI ${x.mmsi}${i?.near ? ' · dekat ' + esc(i.near) : ''}</div></div>${close}</div>
+    <dl class="stats">
+      <div><dt>Kecepatan</dt><dd>${x.knots?.toFixed(1) ?? '–'} knot</dd></div>
+      <div><dt>Arah</dt><dd>${x.hdg}° ${compass(x.hdg)}</dd></div>
+      <div><dt>Posisi</dt><dd>${x.lat.toFixed(3)}, ${x.lng.toFixed(3)}</dd></div>
+      <div><dt>Waktu posisi</dt><dd>${fmtTime(x.at)}</dd></div>
+      <div><dt>Tujuan (diisi awak)</dt><dd>${i ? esc(i.destination || 'tidak diisi') : '…'}</dd></div>
+    </dl>
+    <p class="note">${esc(trail)}</p>
+    <p class="note">Sumber: ${esc(i?.credit?.join(' · ') || 'Open Waters AIS (openwaters.io/ais)')}.</p>
+  </article>`;
+}
+
+async function selectShip(x) {
+  openPanel();
+  state.selected = x; x.infoErr = null; controls.autoRotate = false;
+  globe.pointOfView({ lat: x.lat, lng: x.lng, altitude: 0.12 }, reduceMotion ? 0 : 1100);
+  renderLayers(); renderPanel();
+  if (matchMedia('(max-width: 860px)').matches) stage.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+  try {
+    const res = await fetch('/api/ship?mmsi=' + String(x.mmsi).padStart(9, '0'));
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
+    x.info = await res.json();
+  } catch (e) { x.infoErr = String(e.message || e); }
+  if (state.selected !== x) return;
+  renderLayers(); renderDetail();
+  // dekatkan atau jauhkan kamera supaya seluruh jejak kelihatan
+  const pts = (x.info?.segments || []).flatMap(t => Array.from({ length: t.length / 2 }, (_, i) => [t[2 * i], t[2 * i + 1]]));
+  if (!pts.length) return;
+  const lats = pts.map(p => p[0]), lngs = pts.map(p => p[1]);
+  const c = [(Math.min(...lats) + Math.max(...lats)) / 2, (Math.min(...lngs) + Math.max(...lngs)) / 2];
+  const span = 2 * deg(Math.max(...pts.map(p => arc(c, p))));
+  globe.pointOfView(fitPov({ lat: c[0], lng: c[1], altitude: Math.min(1.8, Math.max(0.025, span * 0.035)) }), reduceMotion ? 0 : 900);
+}
+
+/* ---------------- Filter: negara ---------------- */
 // Nama negara OpenSky (bahasa Inggris) → [nama Indonesia, alias pencarian]
 const COUNTRY_ID = {
   'United States': ['Amerika Serikat', 'usa us as amerika america'], 'United Kingdom': ['Inggris', 'uk britania england britain'],
@@ -758,11 +955,6 @@ function updateStageHead() {
     title = `Cuaca ${regionName(f.key)}.`;
     lede = f.data ? `${f.data.regions.length} ibukota daerah (provinsi/prefektur/negara bagian) dan bandara komersial terdekatnya. Klik penanda untuk detail.`
       : f.error ? 'Data cuaca negara ini tidak bisa diambil.' : 'Mengambil daftar ibukota daerah…';
-  } else if (f?.type === 'company') {
-    const C = COMPANIES[f.key], n = ships.filter(s => s.company === f.key).length;
-    eb = 'Rute kapal · per perusahaan';
-    title = `Armada ${C.name}.`;
-    lede = `Perusahaan asal ${C.country}, kantor pusat di ${C.hq}. ${n} kapal dipantau di Route.`;
   }
   $('#eyebrow').textContent = eb; $('#stageTitle').textContent = title; $('#stageLede').textContent = lede;
 }
@@ -787,7 +979,6 @@ function fitFilter() {
   const f = state.filter;
   if (f?.type === 'country' && f.data) fitView(shownFlights(), MODES.flights.pov);
   else if (f?.type === 'wxcountry' && f.data) fitCountry(f.data.regions.map(r => r.marker));
-  else if (f?.type === 'company') fitView(ships.filter(s => s.company === f.key).map(s => s.marker), MODES.ships.pov);
 }
 
 /* ----- pesawat per negara ----- */
@@ -859,12 +1050,12 @@ function renderCountryLayers() {
       arcs.set(k, { k, a: [A[3], A[4]], b: [B[3], B[4]], sel: k === selKey, col: rgba(x.color, x.color === OTHER_COLOR ? 0.22 : 0.42) });
     }
   }
-  globe.pathsData([]);
   globe.arcsData([...arcs.values()]);
   globe.pointsData([]);
   drawPlanes(list);
   globe.htmlElementsData(sel ? [sel.marker] : []);
   cloudTarget = MODES.flights.cloud;
+  refreshMarkerClasses();
 }
 
 function setAirline(code) {
@@ -884,6 +1075,18 @@ function selectLive(x) {
 }
 
 function pickNearest(lat, lng) {
+  if (state.mode === 'ships' && !state.filter && state.ais) {
+    let best = null, bd = rad(Math.max(0.05, globe.pointOfView().altitude * 1.5));
+    for (const x of state.ais.shown) { const d = arc([lat, lng], [x.lat, x.lng]); if (d < bd) { bd = d; best = x; } }
+    if (best) selectShip(best);
+    return;
+  }
+  if (state.mode === 'flights' && !state.filter && state.live) {
+    let best = null, bd = rad(Math.max(0.15, globe.pointOfView().altitude * 1.2));
+    for (const x of state.live.planes) { const d = arc([lat, lng], [x.lat, x.lng]); if (d < bd) { bd = d; best = x; } }
+    if (best) selectLive(best);
+    return;
+  }
   if (state.filter?.type !== 'country') return;
   let best = null, bd = rad(1.5);
   for (const x of shownFlights()) { const d = arc([lat, lng], [x.lat, x.lng]); if (d < bd) { bd = d; best = x; } }
@@ -893,7 +1096,7 @@ function pickNearest(lat, lng) {
 const apCode = (ap, k) => (ap[k]?.[2] || k);
 function itemLive(x, ap) {
   const route = x.from ? `${apCode(ap, x.from)} → ${apCode(ap, x.to)}` : 'rute tidak diketahui';
-  return `<li><button type="button" class="item" data-kind="live" data-id="${esc(x.cs)}" aria-current="${state.selected === x}">
+  return `<li><button type="button" class="item" data-kind="live" data-id="${esc(x.hex)}" aria-current="${state.selected === x}">
     <span class="ic live" style="color:${x.color};background:${rgba(x.color, 0.12)}"><span style="display:grid;transform:rotate(${x.hdg}deg)">${ICON.plane}</span></span>
     <span><span class="t">${esc(x.cs)} · ${esc(route)}</span><br><span class="s">${esc(x.airline)} · ${esc(x.desc || 'tipe tidak diketahui')}</span></span>
     <span class="r">${fmtNum(x.altM)} m</span></button></li>`;
@@ -943,7 +1146,7 @@ function renderCountryPanel() {
 }
 
 function liveDetail(x, close) {
-  const ap = state.filter?.data?.airports || {}, A = x.from && ap[x.from], B = x.to && ap[x.to];
+  const ap = state.filter?.data?.airports || state.live?.airports || {}, A = x.from && ap[x.from], B = x.to && ap[x.to];
   let prog = '', remain = '';
   if (A && B) {
     const dA = arc([A[3], A[4]], [x.lat, x.lng]) * EARTH_KM, dB = arc([x.lat, x.lng], [B[3], B[4]]) * EARTH_KM, t = dA / Math.max(1, dA + dB);
@@ -962,35 +1165,10 @@ function liveDetail(x, close) {
       <div><dt>Posisi</dt><dd>${x.lat.toFixed(2)}, ${x.lng.toFixed(2)}</dd></div>
       ${remain}
       <div><dt>Kode hex ICAO</dt><dd>${esc(x.hex)}</dd></div>
-      <div><dt>Negara registrasi</dt><dd>${esc(countryLabel(state.filter.key))}</dd></div>
+      <div><dt>Negara registrasi</dt><dd>${esc(countryLabel(x.country || state.filter?.key))}</dd></div>
     </dl>
     <p class="note">Posisi live dari OpenSky. Rute dari jadwal VRS standing-data, bisa berbeda dengan rute aktual hari ini.</p>
   </article>`;
-}
-
-/* ----- kapal per perusahaan ----- */
-function applyCompany(key) {
-  state.filter = { type: 'company', key, showAll: false };
-  openPanel();
-  state.selected = null; controls.autoRotate = false;
-  updateStageHead(); renderLayers(); renderPanel(); fitFilter();
-}
-function renderCompanyPanel() {
-  const key = state.filter.key, C = COMPANIES[key], list = ships.filter(s => s.company === key);
-  $('#panelTitle').textContent = C.name;
-  $('#panelSub').textContent = `Perusahaan pelayaran asal ${C.country}`;
-  renderDetail();
-  const types = [...new Set(list.map(s => s.type))].join(', ');
-  $('#list').innerHTML = `<div class="summary">
-      <div><span class="sv">${esc(C.country)}</span><span class="sl">negara asal</span></div>
-      <div><span class="sv">${esc(C.hq)}</span><span class="sl">kantor pusat</span></div>
-      <div><span class="sv">${list.length}</span><span class="sl">kapal di Route</span></div>
-      <div><span class="sv">${new Set(list.map(s => s.corridor.split(' · ')[0])).size}</span><span class="sl">koridor</span></div>
-      <div class="wide"><span class="sv">${esc(C.field)}</span><span class="sl">bidang usaha</span></div>
-      <div class="wide"><span class="sv">${esc(types)}</span><span class="sl">jenis kapal yang dipantau</span></div>
-    </div>
-    <div class="list-group"><h3>Kapal ${esc(C.name)}</h3><ul class="list">${list.map(itemShip).join('')}</ul></div>
-    <p class="note">Negara & kantor pusat dari data publik perusahaan. Kapal dan posisinya di Route adalah simulasi.</p>`;
 }
 
 /* ----- cuaca per negara: ibukota daerah + bandara terdekat ----- */
@@ -1116,7 +1294,7 @@ async function loadAdm1(f) {
 
 function renderWxCountryLayers() {
   const regions = state.filter.data?.regions || [];
-  globe.pathsData([]); globe.arcsData([]); globe.pointsData([]);
+  globe.arcsData([]); globe.pointsData([]);
   planeMesh.visible = false; planeList = [];
   regions.forEach(paintRegionMarker);
   const aps = uniqueAirports(regions);
@@ -1213,13 +1391,12 @@ function regionDetail(r, close) {
 const search = { el: $('#search'), input: $('#searchInput'), list: $('#searchList'), clear: $('#searchClear'), opts: [], active: -1 };
 
 function resetSearch() {
-  const m = state.mode, on = m === 'flights' || m === 'ships' || m === 'weather';
+  const m = state.mode, on = m === 'flights' || m === 'weather';
   search.el.hidden = !on;
   search.input.value = '';
   search.clear.hidden = true;
   closeSearch();
   if (m === 'flights') { $('#searchLabel').textContent = 'Cari negara'; search.input.placeholder = 'Contoh: usa, indonesia, jepang'; }
-  if (m === 'ships') { $('#searchLabel').textContent = 'Cari perusahaan pelayaran'; search.input.placeholder = 'Contoh: maersk, cosco, indonesia'; }
   if (m === 'weather') { $('#searchLabel').textContent = 'Cari negara'; search.input.placeholder = 'Contoh: japan, indonesia, jerman'; }
 }
 function searchOptions() {
@@ -1230,10 +1407,6 @@ function searchOptions() {
   if (state.mode === 'weather') return (state.wxCountries || []).map(([cc, n]) => {
     const id = regionName(cc), en = regionNameEn(cc);
     return { key: cc, label: id, sub: `${en !== id ? en + ' · ' : ''}${n} ibukota daerah`, hay: norm(`${cc} ${id} ${en} ${COUNTRY_ALIAS[cc] || ''}`) };
-  });
-  if (state.mode === 'ships') return Object.entries(COMPANIES).map(([k, c]) => {
-    const n = ships.filter(s => s.company === k).length;
-    return { key: k, label: c.name, sub: `${c.country} · ${n} kapal · ${c.field}`, hay: norm(`${k} ${c.name} ${c.country} ${c.hq} ${c.field}`) };
   });
   return [];
 }
@@ -1270,8 +1443,7 @@ function choose(i) {
   search.clear.hidden = false;
   closeSearch();
   if (state.mode === 'flights') applyCountry(o.key);
-  else if (state.mode === 'weather') applyWxCountry(o.key);
-  else applyCompany(o.key);
+  else applyWxCountry(o.key);
 }
 function clearFilter() {
   state.filter = null; state.selected = null;
@@ -1379,12 +1551,17 @@ document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click'
 $('#list').addEventListener('click', e => {
   const more = e.target.closest('[data-more]');
   if (more && state.filter) { state.filter.showAll = !state.filter.showAll; renderPanel(); return; }
+  if (e.target.closest('[data-open-ships]')) return setMode('ships');
+  if (e.target.closest('[data-open-flights]')) return setMode('flights');
+  const view = e.target.closest('[data-view]');
+  if (view) { controls.autoRotate = false; globe.pointOfView(fitPov(SHIP_VIEWS[view.dataset.view]), reduceMotion ? 0 : 1200); return; }
   const b = e.target.closest('.item, .chip'); if (!b) return;
   const id = b.dataset.id, k = b.dataset.kind;
   if (k === 'airline') return setAirline(id);
+  if (k === 'ais') { const x = state.ais?.ships.find(s => s.mmsi === +id); if (x) selectShip(x); return; }
   if (k === 'region') { const r = state.filter?.data?.regions[+id]; if (r) select(r); return; }
-  if (k === 'live') { const x = state.filter?.data?.flights.find(f => f.cs === id); if (x) selectLive(x); return; }
-  const obj = k === 'flight' ? flights.find(f => f.id === id) : k === 'ship' ? ships.find(s => s.id === id) : cities.find(c => c.name === id);
+  if (k === 'live') { const x = (state.filter?.data?.flights || state.live?.planes || []).find(f => f.hex === id); if (x) selectLive(x); return; }
+  const obj = cities.find(c => c.name === id);
   if (obj) select(obj);
 });
 $('#list').addEventListener('change', e => {
@@ -1420,6 +1597,8 @@ fromHash();
 renderKpis();
 loadWeather();
 loadLive();
+loadShips();
+setInterval(() => { if (!document.hidden) loadShips(); }, 3 * 60 * 1000);
 let tickTimer = setInterval(tick, 1000);
 setInterval(loadWeather, 15 * 60 * 1000);
 setInterval(() => { if (!document.hidden) loadLive(); }, 2 * 60 * 1000);

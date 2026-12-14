@@ -3,6 +3,7 @@
 // - VRS standing-data (CC0) : nama maskapai + rute per callsign
 // - OpenFlights (ODbL) : koordinat bandara
 // - tar1090-db : tipe & registrasi pesawat per kode hex ICAO
+// - Open Waters AIS (gratis untuk non-komersial) : posisi & jejak kapal live sedunia
 // Dataset diunduh sekali lalu disimpan di folder .cache/.
 // Jalankan: node server.js  → buka http://localhost:5200
 const http = require('http');
@@ -123,19 +124,46 @@ async function getStates() {
   states = { at: Date.now(), time: json.time, list, body: null, countries: null };
   return states;
 }
+// rute maskapai yang sudah siap; yang belum diunduh di latar, lalu ikut di pembaruan berikutnya
+const routeReady = new Map();
+let warming = false;
+function warmRoutes(codes) {
+  const todo = codes.filter(c => !routeReady.has(c));
+  if (!todo.length || warming) return;
+  warming = true;
+  mapLimit(todo, 6, async c => { try { routeReady.set(c, await airlineRoutes(c)); } catch { routeReady.set(c, new Map()); } })
+    .finally(() => { warming = false; states.body = null; });
+}
+
+// Seluruh dunia: 90% pesawat yang sedang terbang (sampel stabil per kode hex) + rute dari jadwal
 async function overviewBody() {
   const st = await getStates();
   if (st.body) return st.body;
+  const [airlines, airports, aircraft] = await Promise.all([loadAirlines(), loadAirports(), loadAircraft()]);
   const byCountry = {};
   for (const s of st.list) byCountry[s[2]] = (byCountry[s[2]] || 0) + 1;
   const top = Object.entries(byCountry).sort((a, b) => b[1] - a[1]).slice(0, 8);
-  const step = Math.max(1, Math.ceil(st.list.length / MAX_POINTS));
-  const sample = [];
-  for (let i = 0; i < st.list.length; i += step) {
-    const s = st.list[i];
-    sample.push([(s[1] || '').trim(), s[2], +s[5].toFixed(2), +s[6].toFixed(2), Math.round(s[7] || 0), Math.round((s[9] || 0) * 3.6), Math.round(s[10] || 0)]);
-  }
-  st.body = JSON.stringify({ time: st.time, count: st.list.length, top, sample });
+  const codes = new Set(), names = {}, types = {}, used = {};
+  const planes = st.list.filter(s => keep(s[0])).map(s => {
+    const cs = (s[1] || '').trim(), m = CS_RE.exec(cs), code = m && airlines.has(m[1]) ? m[1] : '';
+    let from = '', to = '';
+    if (code) {
+      codes.add(code); names[code] = airlines.get(code).name;
+      const r = routeReady.get(code)?.get(cs);
+      if (r) {
+        const legs = r.split('-'), a = legs[0], b = legs[legs.length - 1];
+        if (airports.has(a) && airports.has(b) && a !== b) { from = a; to = b; used[a] = used[b] = 1; }
+      }
+    }
+    const ac = aircraft.map.get(s[0]) || ['', ''];
+    if (ac[1]) types[ac[1]] = aircraft.descs.get(ac[1]) || ac[1];
+    // [callsign, hex, lat, lng, alt m, km/j, arah, kode maskapai, tipe, registrasi, asal, tujuan, negara registrasi]
+    return [cs, s[0], +s[6].toFixed(3), +s[5].toFixed(3), Math.round(s[7] ?? s[13] ?? 0), Math.round((s[9] || 0) * 3.6), Math.round(s[10] || 0), code, ac[1], ac[0], from, to, s[2]];
+  });
+  warmRoutes([...codes]);
+  const ap = {};
+  for (const k of Object.keys(used)) { const a = airports.get(k); ap[k] = [a.name, a.city, a.iata, +a.lat.toFixed(3), +a.lng.toFixed(3)]; }
+  st.body = JSON.stringify({ time: st.time, count: st.list.length, top, planes, airports: ap, airlines: names, types, routesLoading: warming });
   return st.body;
 }
 
@@ -190,6 +218,142 @@ async function countryBody(country) {
     types: Object.entries(typeCount).sort((a, b) => b[1] - a[1]).map(([t, n]) => [t, aircraft.descs.get(t) || t, n]),
     airports: ap, flights,
   });
+}
+
+/* ---------------- Kapal live (Open Waters AIS) ---------------- */
+// Tanpa token: peta ubin zoom 3 untuk seluruh dunia (dijarangkan), lalu kotak 10°×10° (batas anonim 100 °²)
+// untuk data penuh di Indonesia & sekitarnya.
+const AIS = 'https://ais.openwaters.io/v1';
+const AIS_MS = 3 * 60 * 1000, TILE_Z = 3;
+const ID_BOXES = [-11, -1].flatMap(lat => [95, 105, 115, 125, 135].map(lng => `${lat},${lng},${lat + 10},${lng + 10}`));
+async function aisFetch(p) {
+  const res = await fetch(AIS + p, { headers: { 'User-Agent': 'route-student-project/1.0' }, signal: AbortSignal.timeout(45000) });
+  if (!res.ok) throw new Error('Open Waters HTTP ' + res.status);
+  return res;
+}
+
+// pembaca kecil format Mapbox Vector Tile (protobuf), cukup untuk lapisan titik
+function* pbFields(b) {
+  let i = 0;
+  const varint = () => { let n = 0, m = 1, c; do { c = b[i++]; n += (c & 127) * m; m *= 128; } while (c > 127); return n; };
+  while (i < b.length) {
+    const k = varint(), f = Math.floor(k / 8), w = k % 8;
+    if (w === 0) yield [f, varint()];
+    else if (w === 2) { const n = varint(); yield [f, b.subarray(i, i + n)]; i += n; }
+    else { const n = w === 5 ? 4 : 8; yield [f, b.subarray(i, i + n)]; i += n; }
+  }
+}
+function pbPacked(b) {
+  const out = []; let n = 0, m = 1;
+  for (const c of b) { n += (c & 127) * m; if (c > 127) m *= 128; else { out.push(n); n = 0; m = 1; } }
+  return out;
+}
+const zigzag = n => (n % 2 ? -(n + 1) / 2 : n / 2);
+function pbValue(b) {
+  for (const [f, v] of pbFields(b)) {
+    if (f === 1) return v.toString('utf8');
+    if (f === 2) return v.readFloatLE(0);
+    if (f === 3) return v.readDoubleLE(0);
+    if (f === 6) return zigzag(v);
+    if (f === 7) return !!v;
+    return v;
+  }
+}
+function decodeTile(buf, z, x, y) {
+  const out = [], size = 2 ** z;
+  for (const [f, layer] of pbFields(buf)) {
+    if (f !== 3) continue;
+    const keys = [], values = [], features = []; let extent = 4096;
+    for (const [g, v] of pbFields(layer)) {
+      if (g === 2) features.push(v); else if (g === 3) keys.push(v.toString('utf8'));
+      else if (g === 4) values.push(pbValue(v)); else if (g === 5) extent = v;
+    }
+    for (const ft of features) {
+      const p = {}; let geom = null;
+      for (const [g, v] of pbFields(ft)) {
+        if (g === 2) { const t = pbPacked(v); for (let i = 0; i < t.length; i += 2) p[keys[t[i]]] = values[t[i + 1]]; }
+        if (g === 4) geom = pbPacked(v);
+      }
+      if (!geom) continue;
+      const px = zigzag(geom[1]) / extent, py = zigzag(geom[2]) / extent;
+      if (px < 0 || px >= 1 || py < 0 || py >= 1) continue; // titik di tepi milik ubin sebelah
+      p.lng = (x + px) / size * 360 - 180;
+      p.lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + py) / size))) * 180 / Math.PI;
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+let shipsCache = { at: 0, body: null }, shipsPending = null;
+// jejak semua kapal direkam sendiri dari tiap pembaruan (tanpa permintaan tambahan)
+const TRAIL_MS = 2 * 60 * 60 * 1000, TRAIL_GAP = 15 * 60 * 1000;
+const trails = new Map(); // mmsi → [[waktu, lat, lng], ...]
+function trailOf(mmsi, at, lat, lng) {
+  let t = (trails.get(mmsi) || []).filter(p => at - p[0] <= TRAIL_MS);
+  const last = t[t.length - 1];
+  if (last && at - last[0] > TRAIL_GAP) t = []; // lama tak terdengar: jangan tarik garis lurus melintasi daratan
+  if (!t.length || (at > t[t.length - 1][0] && Math.hypot(lat - t[t.length - 1][1], lng - t[t.length - 1][2]) > 0.0005)) t.push([at, lat, lng]);
+  trails.set(mmsi, t);
+  return t.length > 1 ? t.flatMap(p => [p[1], p[2]]) : 0;
+}
+async function buildShips() {
+  const now = Date.now(), map = new Map();
+  let ok = 0, failed = 0;
+  const add = (mmsi, p, lat, lng, at) => {
+    if (!mmsi || p.type === 35) return; // kapal militer tidak ditampilkan
+    const sog = p.sog < 60 ? p.sog : null, dir = p.hdg ?? (p.heading < 360 ? p.heading : p.cog < 360 ? p.cog : 0);
+    // [mmsi, nama, lat, lng, knot, arah, kode tipe AIS, waktu posisi, bendera], lalu jejak ditambahkan di akhir
+    map.set(mmsi, [mmsi, String(p.name || '').trim(), +lat.toFixed(4), +lng.toFixed(4), sog, Math.round(dir), p.type || 0, at, p.flag || '']);
+  };
+  const n = 2 ** TILE_Z;
+  const tiles = Array.from({ length: n * n }, (_, i) => [i % n, Math.floor(i / n)]);
+  await mapLimit(tiles, 6, async ([x, y]) => {
+    try {
+      const buf = Buffer.from(await (await aisFetch(`/vessels/tiles/${TILE_Z}/${x}/${y}?kind=vessel&max_age=1h`)).arrayBuffer());
+      for (const p of decodeTile(buf, TILE_Z, x, y)) add(p.mmsi, p, p.lat, p.lng, now - (p.age_s || 0) * 1000);
+      ok++;
+    } catch { failed++; }
+  });
+  await mapLimit(ID_BOXES, 3, async box => {
+    try {
+      const geo = await (await aisFetch(`/vessels?bbox=${box}&kind=vessel&max_age=1h`)).json();
+      for (const f of geo.features || []) add(f.properties.mmsi, f.properties, f.geometry.coordinates[1], f.geometry.coordinates[0], Date.parse(f.properties.seen) || now);
+      ok++;
+    } catch { failed++; }
+  });
+  if (failed) console.error(`Open Waters: ${failed} dari ${ok + failed} permintaan gagal`);
+  if (!map.size) throw new Error('Data kapal Open Waters tidak tersedia');
+  const ships = [...map.values()].map(r => [...r, trailOf(r[0], r[7], r[2], r[3])]);
+  shipsCache = { at: now, body: JSON.stringify({ time: now, ships }) };
+  return shipsCache.body;
+}
+function shipsBody() {
+  if (shipsCache.body && Date.now() - shipsCache.at < AIS_MS) return shipsCache.body;
+  return (shipsPending ||= buildShips().finally(() => { shipsPending = null; }));
+}
+
+// detail + jejak 24 jam satu kapal, diambil saat diklik
+const shipInfo = new Map();
+async function shipBody(mmsi) {
+  const hit = shipInfo.get(mmsi);
+  if (hit && Date.now() - hit.at < 60000) return hit.body;
+  const [info, track] = await Promise.all([`/vessels/${mmsi}`, `/vessels/${mmsi}/track`].map(async p => (await aisFetch(p)).json()));
+  const g = track.geometry, pts = g?.type === 'LineString' ? g.coordinates : [];
+  const breaks = new Set(track.properties?.breaks || []), segments = [];
+  pts.forEach(([lng, lat], i) => {
+    if (!i || breaks.has(i)) segments.push([]);
+    segments[segments.length - 1].push(+lat.toFixed(5), +lng.toFixed(5));
+  });
+  const p = info.properties || {};
+  const body = JSON.stringify({
+    mmsi, destination: p.destination || '', near: p.near || '', since: track.properties?.times?.[0] || null,
+    credit: Object.values({ ...info.attribution, ...track.attribution }),
+    segments: segments.filter(s => s.length >= 4),
+  });
+  if (shipInfo.size > 200) shipInfo.clear();
+  shipInfo.set(mmsi, { at: Date.now(), body });
+  return body;
 }
 
 /* ---------------- Cuaca per negara: ibukota daerah + bandara terdekat ---------------- */
@@ -374,6 +538,12 @@ http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
     if (url.pathname === '/api/opensky') return sendJson(res, 200, await overviewBody());
+    if (url.pathname === '/api/ships') return sendJson(res, 200, await shipsBody());
+    if (url.pathname === '/api/ship') {
+      const mmsi = url.searchParams.get('mmsi') || '';
+      if (!/^\d{9}$/.test(mmsi)) return sendJson(res, 400, { error: 'parameter mmsi (9 angka) wajib diisi' });
+      return sendJson(res, 200, await shipBody(mmsi));
+    }
     if (url.pathname === '/api/countries') return sendJson(res, 200, await countriesBody());
     if (url.pathname === '/api/country') {
       const c = url.searchParams.get('c');
@@ -407,6 +577,8 @@ http.createServer(async (req, res) => {
   });
 }).listen(PORT, '127.0.0.1', () => {
   console.log(`Route berjalan di http://localhost:${PORT}`);
+  const record = () => Promise.resolve(shipsBody()).catch(e => console.error('Gagal memuat data kapal:', e.message));
+  record(); setInterval(record, AIS_MS + 1000);
   // siapkan dataset di latar supaya pencarian pertama tidak lama
   Promise.all([loadAirlines(), loadAirports(), loadAircraft()])
     .then(([a, b, c]) => console.log(`Dataset siap: ${a.size} maskapai, ${b.size} bandara, ${c.map.size} pesawat`))
