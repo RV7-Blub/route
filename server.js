@@ -554,11 +554,37 @@ function geoToRings(geo, tol, minPts = 4) {
   return rings;
 }
 
+// titik tengah (berbobot luas) dan luas satu cincin datar, dalam derajat
+function ringCenter(r) {
+  let a = 0, x = 0, y = 0;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    const k = r[j] * r[i + 1] - r[i] * r[j + 1];
+    a += k; x += (r[j] + r[i]) * k; y += (r[j + 1] + r[i + 1]) * k;
+  }
+  if (!a) return null;
+  const lat = y / (3 * a);
+  return { lng: x / (3 * a), lat, area: Math.abs(a / 2) * Math.cos(lat * Math.PI / 180) };
+}
+// label negara: [kode ISO, nama, [lng, lat, lebar°, ...]]. Titik pertama posisi utama dari Natural Earth,
+// sisanya pulau/wilayah besar lain untuk dipakai saat posisi utama di luar layar.
+const LABEL_MAIN = { ID: [114, -0.8] }; // bawaannya di Sumatra; Kalimantan lebih tengah
+function countryLabels(geo) {
+  return geo.features.map(f => {
+    const p = f.properties, cc = p.ISO_A2_EH || p.ISO_A2;
+    const parts = geoToRings({ features: [f] }, 0.04).map(ringCenter).filter(Boolean).sort((a, b) => b.area - a.area);
+    const main = LABEL_MAIN[cc] || [p.LABEL_X, p.LABEL_Y], size = a => +Math.sqrt(a).toFixed(2);
+    const pts = [+main[0].toFixed(2), +main[1].toFixed(2), size(parts[0]?.area || 0)];
+    for (const c of parts.slice(0, 8)) if (c.area > 2 && Math.hypot(c.lng - main[0], c.lat - main[1]) > 4) pts.push(+c.lng.toFixed(2), +c.lat.toFixed(2), size(c.area));
+    return [/^[A-Z]{2}$/.test(cc) ? cc : '', p.NAME_ID || p.NAME, pts];
+  });
+}
+
 let bordersCache = null;
 async function bordersBody() {
   if (bordersCache) return bordersCache;
   const txt = await download('https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_admin_0_countries.geojson', path.join(CACHE_DIR, 'ne_50m_admin_0_countries.geojson'));
-  return (bordersCache = JSON.stringify({ rings: geoToRings(JSON.parse(txt), 0.04) }));
+  const geo = JSON.parse(txt);
+  return (bordersCache = JSON.stringify({ rings: geoToRings(geo, 0.04), labels: countryLabels(geo) }));
 }
 
 const loadIso3 = once(async () => {

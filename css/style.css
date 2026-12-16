@@ -553,3 +553,6 @@ body.panel-hidden .panel { display: none; }
 .pp-time dd { font-family: var(--mono); font-size: .9rem; font-weight: 600; line-height: 1.3; }
 .pp-time .pp-sub { margin-top: 2px; font-family: var(--font); font-size: .74rem; font-weight: 400; color: var(--muted); }
 .pp-time .pp-tag { font-family: var(--font); font-size: .74rem; font-weight: 500; color: var(--primary-ink); }
+
+/* nama negara & daerah di atas globe */
+.map-labels { position: absolute; left: 0; top: 0; pointer-events: none; }

@@ -30,8 +30,11 @@ Klik pesawat → pop-up di sebelahnya berisi maskapai, tipe & registrasi, negara
 - **Landing**: selalu perkiraan, dari sisa jarak ke bandara tujuan dan kecepatan saat ini. Tujuan diambil dari jadwal, jadi kosong kalau jadwalnya tidak diketahui atau tidak cocok.
 - Tiap klik memakai 4 kredit OpenSky; hasilnya di-cache 20 menit.
 
+### Nama negara & daerah
+Nama negara muncul di globe saat di-zoom (negara kecil menyusul saat lebih dekat), di semua menu. Di **Cuaca → Cari negara**, nama daerah tampil di tengah wilayahnya. Nama yang akan bertabrakan disembunyikan dulu dan muncul saat di-zoom lagi. Bisa dimatikan di Setelan. Posisi nama negara dari Natural Earth; nama daerah dari GeoNames (provinsi Indonesia diterjemahkan di `app.js`).
+
 ### Setelan tampilan
-Ikon ⚙️ di kanan atas: mode Terang / Gelap / Sistem, 6 warna aksen, ukuran teks, °C / °F, gaya daratan (polos detail atau titik heksagon), lapisan awan, batas negara, garis lintang-bujur, cahaya atmosfer, dan putar otomatis. Setelan disimpan di `localStorage` browser.
+Ikon ⚙️ di kanan atas: mode Terang / Gelap / Sistem, 6 warna aksen, ukuran teks, °C / °F, gaya daratan (polos detail atau titik heksagon), lapisan awan, batas negara, nama negara & daerah, garis lintang-bujur, cahaya atmosfer, dan putar otomatis. Setelan disimpan di `localStorage` browser.
 
 Klik ikon di globe atau item di daftar untuk fokus dan melihat detail lengkap. Tombol `1`–`4` untuk pindah menu, `Esc` untuk menutup detail.
 

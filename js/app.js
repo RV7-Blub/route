@@ -11,7 +11,7 @@ const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /* ---------------- Setelan tampilan ---------------- */
 const SETTINGS_KEY = 'route-settings';
-const SETTINGS_DEFAULT = { theme: 'light', accent: 'sky', size: 'md', unit: 'c', land: 'solid', clouds: true, borders: true, grid: true, atmosphere: true, rotate: true };
+const SETTINGS_DEFAULT = { theme: 'light', accent: 'sky', size: 'md', unit: 'c', land: 'solid', clouds: true, borders: true, labels: true, grid: true, atmosphere: true, rotate: true };
 const ACCENTS = {
   sky: { primary: '#0284c7', sky: '#38bdf8' }, teal: { primary: '#0d9488', sky: '#2dd4bf' }, violet: { primary: '#7c3aed', sky: '#a78bfa' },
   amber: { primary: '#d97706', sky: '#fbbf24' }, rose: { primary: '#e11d48', sky: '#fb7185' }, slate: { primary: '#475569', sky: '#94a3b8' },
@@ -397,7 +397,7 @@ trailSel = makeBorderLayer(3.5, 5);
 trailSel.material.opacity = 1;
 fetch('/api/borders').then(r => r.ok ? r.json() : Promise.reject())
   .then(d => {
-    landRings = d.rings;
+    landRings = d.rings; setCountryLabels(d.labels || []);
     if (settings.land !== 'hex') drawLand();
     setBorderRings(countryBorders, d.rings, 0.0045); countryBorders.visible = !!settings.borders;
   })
@@ -405,6 +405,116 @@ fetch('/api/borders').then(r => r.ok ? r.json() : Promise.reject())
     if (settings.land !== 'hex') { settings.land = 'hex'; applyLand(); }
   })
   .finally(() => { $('#globeLoading').hidden = true; });
+
+/* ---------------- Nama negara & daerah ---------------- */
+// Digambar di satu kanvas 2D di antara globe dan penanda HTML; hanya digambar ulang saat kamera/data berubah.
+const labelCanvas = document.createElement('canvas'), labelCtx = labelCanvas.getContext('2d');
+labelCanvas.className = 'map-labels'; labelCanvas.setAttribute('aria-hidden', 'true');
+globe.renderer().domElement.after(labelCanvas);
+const LABEL_ALT = 1.5; // nama negara mulai muncul di bawah ketinggian kamera ini
+let countryLabels = [], regionLabels = [], labelKey = '', labelRev = 0;
+const redrawLabels = () => { labelRev++; };
+function setCountryLabels(list) {
+  countryLabels = list.map(([cc, name, pts]) => ({
+    cc, name: cc ? regionName(cc) : name,
+    pts: Array.from({ length: pts.length / 3 }, (_, i) => ({ lng: pts[3 * i], lat: pts[3 * i + 1], size: pts[3 * i + 2] })),
+  })).sort((a, b) => b.pts[0].size - a.pts[0].size);
+  redrawLabels();
+}
+function inRing(r, lng, lat) {
+  let hit = false;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    if ((r[i + 1] > lat) !== (r[j + 1] > lat) && lng < (r[j] - r[i]) * (lat - r[i + 1]) / (r[j + 1] - r[i + 1]) + r[i]) hit = !hit;
+  }
+  return hit;
+}
+function ringMiddle(r) {
+  let a = 0, x = 0, y = 0;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    const k = r[j] * r[i + 1] - r[i] * r[j + 1];
+    a += k; x += (r[j] + r[i]) * k; y += (r[j + 1] + r[i + 1]) * k;
+  }
+  return { lng: x / (3 * a), lat: y / (3 * a), size: Math.sqrt(Math.abs(a / 2)) };
+}
+// nama daerah diletakkan di tengah wilayah yang memuat ibukotanya; kalau batasnya tidak cocok, di dekat ibukota
+function setRegionLabels(f) {
+  const regions = f?.data?.regions || [], rings = f?.adm1Info?.rings || [];
+  const owner = regions.map(r => {
+    const hit = rings.find(g => inRing(g, r.lng, r.lat)); if (hit) return hit;
+    let best = null, bd = 0.3; // ibukota pesisir bisa jatuh tepat di luar garis yang disederhanakan
+    for (const g of rings) for (let i = 0; i < g.length; i += 2) { const d = Math.hypot(g[i] - r.lng, g[i + 1] - r.lat); if (d < bd) { bd = d; best = g; } }
+    return best;
+  });
+  regionLabels = regions.map((r, i) => {
+    const own = owner[i] && owner.filter(g => g === owner[i]).length === 1 ? ringMiddle(owner[i]) : null;
+    const at = own && inRing(owner[i], own.lng, own.lat) ? own : { lng: r.lng, lat: r.lat, size: own?.size || 0.2 };
+    return { ref: r, name: r.region, ...at };
+  }).sort((a, b) => b.size - a.size);
+  redrawLabels();
+}
+function drawLabels() {
+  const pov = globe.pointOfView(), w = globe.width(), h = globe.height(), f = state.filter?.type === 'wxcountry' ? state.filter : null;
+  const key = [pov.lat.toFixed(3), pov.lng.toFixed(3), pov.altitude.toFixed(4), w, h, labelRev].join();
+  if (key === labelKey) return;
+  labelKey = key;
+  const dpr = Math.min(window.devicePixelRatio, 2), ctx = labelCtx;
+  if (labelCanvas.width !== Math.round(w * dpr) || labelCanvas.height !== Math.round(h * dpr)) {
+    labelCanvas.width = Math.round(w * dpr); labelCanvas.height = Math.round(h * dpr);
+    labelCanvas.style.width = w + 'px'; labelCanvas.style.height = h + 'px';
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  if (!settings.labels) return;
+  const horizon = Math.acos(1 / (1 + pov.altitude)) * 0.9, boxes = [];
+  const project = (lat, lng, alt = 0.005) => {
+    if (arc([pov.lat, pov.lng], [lat, lng]) > horizon) return null;
+    const p = globe.getScreenCoords(lat, lng, alt);
+    return p && p.x > 0 && p.x < w && p.y > 0 && p.y < h ? p : null;
+  };
+  const place = (text, x, y, tw, th) => {
+    const b = [x - tw / 2 - 3, y - th / 2 - 1, x + tw / 2 + 3, y + th / 2 + 1];
+    if (boxes.some(o => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1])) return false;
+    boxes.push(b);
+    ctx.strokeText(text, x, y); ctx.fillText(text, x, y);
+    return true;
+  };
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; ctx.lineWidth = 3;
+  ctx.strokeStyle = THEME.dark ? 'rgba(8,24,42,.85)' : 'rgba(255,255,255,.9)';
+
+  if (f) {
+    // penanda cuaca tidak boleh tertutup
+    const regions = f.data?.regions || [];
+    for (const r of [...regions, ...uniqueAirports(regions)]) { const p = project(r.lat, r.lng, r.marker.alt); if (p) boxes.push([p.x - 8, p.y - 8, p.x + 8, p.y + 8]); }
+    const px = 11.5 * rem;
+    ctx.font = `600 ${px}px "Fira Sans", system-ui, sans-serif`;
+    ctx.fillStyle = THEME.dark ? '#e0f2fe' : '#0c4a6e';
+    const sel = state.selected?.kind === 'region' ? state.selected : null;
+    for (const l of sel ? [...regionLabels].sort((a, b) => (b.ref === sel) - (a.ref === sel)) : regionLabels) {
+      const p = project(l.lat, l.lng); if (!p) continue;
+      const tw = ctx.measureText(l.name).width;
+      for (const dy of [0, -15, 15, -28, 28]) if (place(l.name, p.x, p.y + dy * rem, tw, px)) break;
+    }
+  }
+  if (pov.altitude < LABEL_ALT) {
+    const px = 11 * rem, unit = h / (2 * Math.tan(rad(globe.camera().fov / 2))) / pov.altitude * Math.PI / 180; // piksel per derajat di tengah layar
+    ctx.font = `500 ${px}px "Fira Sans", system-ui, sans-serif`;
+    ctx.fillStyle = THEME.dark ? '#b6d3ea' : '#334155';
+    ctx.globalAlpha = Math.min(1, (LABEL_ALT - pov.altitude) / 0.2);
+    for (const c of countryLabels) {
+      if (f && c.cc === f.key && regionLabels.length) continue; // sudah diwakili nama daerahnya
+      const tw = ctx.measureText(c.name).width;
+      for (const pt of c.pts) {
+        // negara kecil menunggu sampai di-zoom cukup dekat
+        if (pt.size * unit < tw * 0.55 && pov.altitude > 0.22) continue;
+        const p = project(pt.lat, pt.lng);
+        if (p && place(c.name, p.x, p.y, tw, px)) break;
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+document.fonts?.ready.then(redrawLabels);
 
 let cloudTarget = cloudMat.opacity;
 (function spin() {
@@ -415,6 +525,7 @@ let cloudTarget = cloudMat.opacity;
     if (Math.abs(a - planeAlt) / planeAlt > 0.06) drawPlanes(planeList);
   }
   if (boatMesh.visible && Math.abs(globe.pointOfView().altitude - boatAlt) / boatAlt > 0.06) drawBoats(boatList, boatScale);
+  drawLabels();
   requestAnimationFrame(spin);
 })();
 
@@ -483,6 +594,7 @@ function visible() {
 }
 
 function renderLayers() {
+  redrawLabels();
   const f = state.filter;
   boatMesh.visible = false;
   if (trailSel) trailSel.visible = trailAll.visible = routeAll.visible = routeSel.visible = false;
@@ -556,6 +668,7 @@ function drawRoutes() {
   setTrail(routeSel, own);
 }
 function refreshMarkerClasses() {
+  redrawLabels();
   for (const o of [...cities, ...picks.planes, ...picks.ships, ...(['ais', 'live'].includes(state.selected?.kind) ? [state.selected] : [])]) {
     const el = o.marker.el; if (!el) continue;
     el.classList.toggle('is-selected', state.selected === o);
@@ -1411,7 +1524,15 @@ async function loadWxCountries() {
   if (document.activeElement === search.input && state.mode === 'weather') openSearch();
 }
 
-function prepRegions(list) {
+// GeoNames hanya punya nama provinsi dalam bahasa Inggris
+const PROVINCE_ID = {
+  'Bangka–Belitung Islands': 'Kep. Bangka Belitung', 'Riau Islands': 'Kepulauan Riau', 'Highland Papua': 'Papua Pegunungan',
+  'East Nusa Tenggara': 'Nusa Tenggara Timur', 'West Nusa Tenggara': 'Nusa Tenggara Barat', 'North Sumatra': 'Sumatera Utara', 'South Sumatra': 'Sumatera Selatan', 'West Sumatra': 'Sumatera Barat',
+};
+const DIRECTION_ID = { Central: 'Tengah', East: 'Timur', West: 'Barat', North: 'Utara', South: 'Selatan', Southeast: 'Tenggara', Southwest: 'Barat Daya' };
+const provinceName = en => PROVINCE_ID[en] || en.replace(/^(Central|East|West|North|South|Southeast|Southwest) (.+)$/, (_, d, n) => `${n === 'Java' ? 'Jawa' : n} ${DIRECTION_ID[d]}`);
+function prepRegions(list, cc) {
+  if (cc === 'ID') list = list.map(r => ({ ...r, region: provinceName(r.region) }));
   const airports = new Map(); // satu penanda per bandara walau dipakai beberapa daerah
   return list.map((r, i) => {
     const o = { kind: 'region', id: i, name: r.name, region: r.region, national: r.national, lat: r.lat, lng: r.lng, wx: null, idx: null, airport: null, apKm: null };
@@ -1474,6 +1595,7 @@ function paintWxCountry() {
 
 async function applyWxCountry(cc) {
   const f = state.filter = { type: 'wxcountry', key: cc, data: null, error: null, sort: 'idx', wxAt: null, adm1Key: null, adm1Info: null };
+  setRegionLabels(null);
   loadAdm1(f);
   openPanel();
   state.selected = null; controls.autoRotate = false;
@@ -1483,7 +1605,8 @@ async function applyWxCountry(cc) {
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
     const d = await res.json();
     if (state.filter !== f) return;
-    f.data = { regions: prepRegions(d.regions) };
+    f.data = { regions: prepRegions(d.regions, cc) };
+    setRegionLabels(f);
     updateStageHead(); renderLayers(); renderPanel(); fitFilter();
     await fetchWeatherFor([...f.data.regions, ...uniqueAirports(f.data.regions)]);
     if (state.filter !== f) return;
@@ -1505,6 +1628,7 @@ async function loadAdm1(f) {
     if (state.filter !== f) return;
     setBorderRings(adm1Borders, d.rings, 0.005);
     f.adm1Key = f.key; f.adm1Info = d;
+    setRegionLabels(f);
     renderLayers();
     if (!state.selected) renderPanel();
   } catch { /* tanpa batas provinsi pun tetap jalan */ }
