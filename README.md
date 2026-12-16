@@ -24,6 +24,12 @@ Lalu buka http://localhost:5200. Server ini juga menjadi proxy untuk OpenSky, ka
 - **Pesawat → Cari negara** (contoh `usa`, `amerika`, `indonesia`, `jepang`): globe menampilkan 90% pesawat komersial live yang terdaftar di negara itu beserta rute asal → tujuan. Panel berisi ringkasan, daftar maskapai (klik untuk menyaring), tipe pesawat, dan daftar penerbangan. Klik titik di globe atau item daftar untuk detail live.
 - **Cuaca → Cari negara** (contoh `japan`, `indonesia`, `jerman`): globe menampilkan cuaca setiap ibukota daerah (provinsi/prefektur/negara bagian) dan cuaca di bandara komersial terdekatnya (maks 250 km). Garis batas antarprovinsi ikut tampil (hanya di pencarian ini), penanda berupa titik berwarna sesuai indeks cuaca. Panel berisi ringkasan dan daftar daerah yang bisa diurutkan; klik untuk membandingkan cuaca pusat kota vs bandara.
 
+### Pop-up pesawat
+Klik pesawat → pop-up di sebelahnya berisi maskapai, tipe & registrasi, negara registrasi, jam take off, dan perkiraan landing. Jam memakai zona waktu perangkat, ditambah jam lokal bandara kalau berbeda.
+- **Take off** (`/api/flight?hex=&cs=`): dari titik pertama jejak OpenSky. Berlabel *tercatat* kalau titik itu masih rendah di dekat bandara, *perkiraan* kalau dihitung mundur dari jarak.
+- **Landing**: selalu perkiraan, dari sisa jarak ke bandara tujuan dan kecepatan saat ini. Tujuan diambil dari jadwal, jadi kosong kalau jadwalnya tidak diketahui atau tidak cocok.
+- Tiap klik memakai 4 kredit OpenSky; hasilnya di-cache 20 menit.
+
 ### Setelan tampilan
 Ikon ⚙️ di kanan atas: mode Terang / Gelap / Sistem, 6 warna aksen, ukuran teks, °C / °F, gaya daratan (polos detail atau titik heksagon), lapisan awan, batas negara, garis lintang-bujur, cahaya atmosfer, dan putar otomatis. Setelan disimpan di `localStorage` browser.
 

@@ -536,3 +536,20 @@ body.panel-hidden .panel { display: none; }
 .mk-ap .mk-ico svg { width: 8px; height: 8px; }
 .mk-ap:hover .mk-ico, .mk-ap.is-selected .mk-ico { width: 22px; height: 22px; }
 .mk-ap:hover .mk-ico svg, .mk-ap.is-selected .mk-ico svg { width: 12px; height: 12px; }
+
+/* ---------- Pop-up di sebelah pesawat yang dipilih ---------- */
+.plane-pop {
+  position: absolute; left: 0; top: 0; z-index: 35; width: min(290px, calc(100% - 16px)); padding: 12px 14px;
+  background: var(--surface); border: 1px solid var(--sky-line); border-radius: 14px; box-shadow: var(--pop-shadow);
+  transition: opacity .2s var(--ease);
+}
+.plane-pop[hidden] { display: none; }
+.plane-pop.is-behind { opacity: 0; visibility: hidden; }
+.plane-pop dl { margin: 0; }
+.plane-pop dt { font-size: .72rem; color: var(--muted); }
+.plane-pop dd { margin: 0; }
+.pp-facts { display: grid; gap: 6px; font-size: .86rem; line-height: 1.3; }
+.plane-pop .pp-times { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.pp-time dd { font-family: var(--mono); font-size: .9rem; font-weight: 600; line-height: 1.3; }
+.pp-time .pp-sub { margin-top: 2px; font-family: var(--font); font-size: .74rem; font-weight: 400; color: var(--muted); }
+.pp-time .pp-tag { font-family: var(--font); font-size: .74rem; font-weight: 500; color: var(--primary-ink); }

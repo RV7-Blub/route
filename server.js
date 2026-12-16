@@ -71,7 +71,7 @@ const loadAirports = once(async () => {
     if (!line) continue;
     const f = parseCsvLine(line);
     const icao = f[5];
-    if (icao && icao !== '\\N') map.set(icao, { name: f[1], city: f[2], country: f[3], iata: f[4] === '\\N' ? '' : f[4], lat: +f[6], lng: +f[7] });
+    if (icao && icao !== '\\N') map.set(icao, { name: f[1], city: f[2], country: f[3], iata: f[4] === '\\N' ? '' : f[4], lat: +f[6], lng: +f[7], elev: (+f[8] || 0) * 0.3048, tz: f[11] && f[11] !== '\\N' ? f[11] : '' });
   }
   return map;
 });
@@ -218,6 +218,51 @@ async function countryBody(country) {
     types: Object.entries(typeCount).sort((a, b) => b[1] - a[1]).map(([t, n]) => [t, aircraft.descs.get(t) || t, n]),
     airports: ap, flights,
   });
+}
+
+/* ---------------- Jam take off satu pesawat ---------------- */
+// Jejak OpenSky (4 kredit) diambil hanya saat pesawat diklik. Titik pertamanya dipakai sebagai jam take off
+// kalau masih rendah & dekat bandara; kalau tidak (jangkauan ADS-B baru mulai di udara), jamnya dihitung mundur dari jarak.
+const flightCache = new Map();
+async function fetchTrack(hex) {
+  const res = await fetch(`https://opensky-network.org/api/tracks/all?icao24=${hex}&time=0`, { headers: { 'User-Agent': 'route-student-project' }, signal: AbortSignal.timeout(15000) });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('OpenSky HTTP ' + res.status);
+  return res.json();
+}
+async function flightBody(hex, cs) {
+  const key = hex + '|' + cs, hit = flightCache.get(key);
+  if (hit && Date.now() < hit.until) return hit.body;
+  const airports = await loadAirports(), m = CS_RE.exec(cs);
+  const legs = ((m && (await airlineRoutes(m[1])).get(cs)) || '').split('-').filter(k => airports.has(k));
+  let track = null, failed = false;
+  try { track = await fetchTrack(hex); } catch (e) { failed = true; console.error('Jejak pesawat gagal:', e.message); }
+  const first = (track?.path || []).find(p => !p[5] && p[1] != null && p[2] != null);
+
+  let from = '', to = '', takeoff = null, recorded = false;
+  if (first) {
+    const pt = { lat: first[1], lng: first[2] }, agl = a => (first[3] || 0) - a.elev;
+    const near = (keys, km, maxAgl) => {
+      let best = '', bd = km;
+      for (const k of keys) { const a = airports.get(k), d = kmBetween(pt, a); if (d < bd && agl(a) < maxAgl) { bd = d; best = k; } }
+      return best;
+    };
+    from = near(legs, 30, 1500) || near([...airports].filter(([, a]) => a.iata).map(([k]) => k), 10, 900);
+    if (from) { recorded = true; takeoff = first[0] - Math.max(0, agl(airports.get(from))) / 8; } // naik ±8 m/detik
+  }
+  if (from) {
+    // bandara asal sudah pasti: tujuannya persinggahan berikutnya di jadwal (kosong kalau jadwalnya tidak cocok)
+    const i = legs.indexOf(from);
+    to = i >= 0 ? legs[i + 1] || '' : '';
+  } else if (legs.length > 1 && legs[0] !== legs[legs.length - 1]) {
+    from = legs[0]; to = legs[legs.length - 1];
+    if (first) takeoff = first[0] - kmBetween(airports.get(from), { lat: first[1], lng: first[2] }) / 650 * 3600;
+  }
+  const ap = k => { const a = airports.get(k); return a ? [a.name, a.city, a.iata, +a.lat.toFixed(3), +a.lng.toFixed(3), a.tz] : null; };
+  const body = JSON.stringify({ hex, cs, from, to, A: ap(from), B: ap(to), takeoff: takeoff && Math.round(takeoff) * 1000, recorded });
+  if (flightCache.size > 500) flightCache.clear();
+  flightCache.set(key, { until: Date.now() + (failed ? 1 : 20) * 60000, body });
+  return body;
 }
 
 /* ---------------- Kapal live (Open Waters AIS) ---------------- */
@@ -573,6 +618,11 @@ http.createServer(async (req, res) => {
       const c = url.searchParams.get('c');
       if (!c) return sendJson(res, 400, { error: 'parameter c (negara) wajib diisi' });
       return sendJson(res, 200, await countryBody(c));
+    }
+    if (url.pathname === '/api/flight') {
+      const hex = url.searchParams.get('hex') || '', cs = url.searchParams.get('cs') || '';
+      if (!/^[0-9a-f]{6}$/.test(hex) || !/^[A-Z0-9]{0,8}$/.test(cs)) return sendJson(res, 400, { error: 'parameter hex (6 digit) dan cs (callsign) wajib benar' });
+      return sendJson(res, 200, await flightBody(hex, cs));
     }
     if (url.pathname === '/api/borders') return sendJson(res, 200, await bordersBody());
     if (url.pathname === '/api/adm1') {

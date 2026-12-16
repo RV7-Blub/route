@@ -672,6 +672,7 @@ function liveBlock() {
 
 function renderDetail() {
   const o = state.selected, box = $('#detail');
+  syncPlanePop();
   if (!o) { box.innerHTML = ''; return; }
   const close = `<button type="button" class="dc-close" data-close aria-label="Tutup detail">${ICON.close}</button>`;
   if (o.kind === 'live') { box.innerHTML = liveDetail(o, close); return; }
@@ -1196,8 +1197,100 @@ function selectLive(x) {
   state.selected = x; controls.autoRotate = false;
   globe.pointOfView({ lat: x.lat, lng: x.lng, altitude: 1.15 }, reduceMotion ? 0 : 1100);
   renderLayers(); renderPanel();
+  loadFlight(x);
   if (matchMedia('(max-width: 860px)').matches) stage.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
 }
+
+/* ---------------- Pop-up pesawat: jam take off & perkiraan landing ---------------- */
+const planePop = $('#planePop');
+const flightInfo = new Map(); // "hex|callsign" → hasil /api/flight
+const flightKey = x => x.hex + '|' + x.cs;
+async function loadFlight(x) {
+  const key = flightKey(x), old = flightInfo.get(key);
+  if (old && (old.loading || Date.now() - old.at < 20 * 60000)) return;
+  flightInfo.set(key, { loading: true, at: Date.now() });
+  let info;
+  try {
+    const res = await fetch(`/api/flight?hex=${x.hex}&cs=${encodeURIComponent(x.cs === x.hex ? '' : x.cs)}`);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    info = { ...await res.json(), at: Date.now() };
+  } catch { info = { failed: true, at: Date.now() - 19 * 60000 }; } // boleh dicoba lagi semenit kemudian
+  flightInfo.set(key, info);
+  const sel = state.selected;
+  if (sel?.kind === 'live' && flightKey(sel) === key) { renderLayers(); renderPanel(); }
+}
+// asal & tujuan: hasil jejak asli didahulukan, baru jadwal
+function legOf(x) {
+  const info = flightInfo.get(flightKey(x)), ap = state.filter?.data?.airports || state.live?.airports || {};
+  if (info?.from) {
+    if (info.B && (x.from !== info.from || x.to !== info.to)) { ap[info.from] ||= info.A; ap[info.to] ||= info.B; x.from = info.from; x.to = info.to; }
+    if (!info.B) x.from = x.to = ''; // jadwal tidak cocok dengan bandara asal sebenarnya
+    return { from: info.from, to: info.to, A: info.A, B: info.B, info };
+  }
+  return { from: x.from, to: x.to, A: x.from && ap[x.from], B: x.to && ap[x.to], info };
+}
+// perkiraan dari posisi terakhir; pesawat yang masih naik dianggap akan mencapai kecepatan jelajah
+function flightTimes(x, { A, B, info }) {
+  const now = (state.filter?.data?.time || state.live?.time || Date.now() / 1000) * 1000, here = [x.lat, x.lng];
+  const dA = A ? arc([A[3], A[4]], here) * EARTH_KM : null, dB = B ? arc(here, [B[3], B[4]]) * EARTH_KM : null;
+  const speed = Math.max(300, x.kmh, x.altM < 8000 && dB > 400 ? 700 : 0);
+  const left = dB == null ? null : dB / speed + (dB > 60 ? 8 / 60 : 0); // +8 menit untuk pendekatan
+  const takeoff = info?.takeoff || (info && !info.loading && dA != null ? now - (dA / Math.max(650, x.kmh)) * HOUR_MS : null);
+  return { dA, dB, left, takeoff, recorded: !!info?.recorded, landing: left == null ? null : now + left * HOUR_MS,
+    off: !!(A && B) && dA + dB > arc([A[3], A[4]], [B[3], B[4]]) * EARTH_KM * 1.5 + 300 };
+}
+const fmtLocal = ms => {
+  const d = new Date(ms), days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / (24 * HOUR_MS));
+  const day = days === 0 ? '' : days === 1 ? 'besok ' : days === -1 ? 'kemarin ' : d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short' }) + ' ';
+  return day + d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
+};
+const fmtAt = (ms, P) => {
+  if (!P?.[5]) return '';
+  const hm = timeZone => new Date(ms).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone });
+  try { return hm(P[5]) === hm() ? '' : `${hm(P[5])} waktu ${P[1]}`; } catch { return ''; } // sama dengan jam pengguna: tidak perlu diulang
+};
+function planePopHtml(x) {
+  const leg = legOf(x), t = flightTimes(x, leg), loading = !leg.info || leg.info.loading;
+  const row = (label, ms, P, k, note, empty) => `<div class="pp-time"><dt>${label}</dt><dd>${ms ? esc(fmtLocal(ms)) : empty}</dd>
+    <dd class="pp-sub">${P ? esc(`${P[2] || k} · ${P[1]}`) : 'bandara tidak diketahui'}${ms && fmtAt(ms, P) ? `<br>${esc(fmtAt(ms, P))}` : ''}</dd>${ms ? `<dd class="pp-tag">${note}</dd>` : ''}</div>`;
+  return `<div class="dc-top"><div><div class="dc-id">${esc(x.cs)}</div><div class="dc-name">${esc(x.airline)}</div></div>
+      <button type="button" class="dc-close" data-close aria-label="Tutup pop-up">${ICON.close}</button></div>
+    <dl class="pp-facts">
+      <div><dt>Pesawat</dt><dd>${esc(x.desc || 'Tipe tidak diketahui')}${x.reg ? ` · ${esc(x.reg)}` : ''}</dd></div>
+      <div><dt>Negara</dt><dd>${esc(countryLabel(x.country || state.filter?.key) || 'tidak diketahui')}</dd></div>
+    </dl>
+    <dl class="pp-times">
+      ${row('Take off', t.takeoff, leg.A, leg.from, t.recorded ? 'tercatat' : 'perkiraan', loading ? 'memuat…' : 'tidak diketahui')}
+      ${row('Landing', t.landing, leg.B, leg.to, `perkiraan · ${fmtDur(t.left || 0)} lagi`, 'tidak diketahui')}
+    </dl>
+    ${t.off ? '<p class="note">Posisinya jauh dari jalur jadwal, jadi tujuan dan jam landing bisa meleset.</p>' : ''}`;
+}
+let popHtml = '', popFrame = 0;
+function syncPlanePop() {
+  const x = state.selected?.kind === 'live' ? state.selected : null;
+  if (!x) { planePop.hidden = true; popHtml = ''; cancelAnimationFrame(popFrame); popFrame = 0; return; }
+  const html = planePopHtml(x);
+  if (html !== popHtml) { planePop.innerHTML = popHtml = html; }
+  planePop.hidden = false;
+  if (!popFrame) placePlanePop();
+}
+// ikuti posisi pesawat di layar: di kanannya, pindah ke kiri kalau mepet; di layar sempit di bawah/atasnya
+function placePlanePop() {
+  popFrame = requestAnimationFrame(placePlanePop);
+  const x = state.selected; if (x?.kind !== 'live') return;
+  const pov = globe.pointOfView();
+  const front = arc([pov.lat, pov.lng], [x.lat, x.lng]) < Math.acos(1 / (1 + pov.altitude));
+  planePop.classList.toggle('is-behind', !front);
+  const p = globe.getScreenCoords(x.lat, x.lng, x.marker.alt); if (!p) return;
+  const W = stage.clientWidth, H = stage.clientHeight, w = planePop.offsetWidth, h = planePop.offsetHeight, gap = 34;
+  const clamp = (v, max) => Math.max(8, Math.min(v, max - 8));
+  let left, top = p.y - h / 2;
+  if (p.x + gap + w <= W - 8) left = p.x + gap;
+  else if (p.x - gap - w >= 8) left = p.x - gap - w;
+  else { left = p.x - w / 2; top = p.y + gap + h <= H - 8 ? p.y + gap : p.y - gap - h; }
+  planePop.style.transform = `translate(${Math.round(clamp(left, W - w))}px, ${Math.round(clamp(top, H - h))}px)`;
+}
+planePop.addEventListener('click', e => { if (e.target.closest('[data-close]')) clearSelection(); });
 
 function pickNearest(lat, lng) {
   if (state.mode === 'ships' && (!state.filter || isShipFilter(state.filter)) && state.ais) {
@@ -1271,17 +1364,17 @@ function renderCountryPanel() {
 }
 
 function liveDetail(x, close) {
-  const ap = state.filter?.data?.airports || state.live?.airports || {}, A = x.from && ap[x.from], B = x.to && ap[x.to];
+  const leg = legOf(x), { A, B } = leg, { dA, dB, left } = flightTimes(x, leg);
   let prog = '', remain = '';
   if (A && B) {
-    const dA = arc([A[3], A[4]], [x.lat, x.lng]) * EARTH_KM, dB = arc([x.lat, x.lng], [B[3], B[4]]) * EARTH_KM, t = dA / Math.max(1, dA + dB);
+    const t = dA / Math.max(1, dA + dB);
     prog = `<div class="progress" role="progressbar" aria-label="Perkiraan progres" aria-valuenow="${Math.round(t * 100)}" aria-valuemin="0" aria-valuemax="100"><span style="width:${(t * 100).toFixed(1)}%"></span></div>`;
-    remain = `<div><dt>Sisa jarak</dt><dd>${fmtNum(dB)} km</dd></div><div><dt>Perkiraan sisa</dt><dd>${fmtDur(dB / Math.max(300, x.kmh))}</dd></div>`;
+    remain = `<div><dt>Sisa jarak</dt><dd>${fmtNum(dB)} km</dd></div><div><dt>Perkiraan sisa</dt><dd>${fmtDur(left)}</dd></div>`;
   }
   const end = (P, k, lbl) => P ? `<div class="end">${esc(P[2] || k)}<small>${esc(P[1])} · ${esc(P[0])}</small></div>` : `<div class="end">?<small>${lbl} tidak diketahui</small></div>`;
   return `<article class="detail-card">
     <div class="dc-top"><div><div class="dc-id">${esc(x.cs)}</div><div class="dc-name">${esc(x.airline)}</div><div class="dc-meta">${esc(x.desc || 'Tipe tidak diketahui')}${x.type ? ` (${esc(x.type)})` : ''}${x.reg ? ` · ${esc(x.reg)}` : ''}</div></div>${close}</div>
-    <div class="route-line">${end(A, x.from, 'asal')}${ICON.arrow}${end(B, x.to, 'tujuan')}</div>
+    <div class="route-line">${end(A, leg.from, 'asal')}${ICON.arrow}${end(B, leg.to, 'tujuan')}</div>
     ${prog}
     <dl class="stats">
       <div><dt>Ketinggian</dt><dd>${fmtNum(x.altM)} m</dd></div>
