@@ -143,12 +143,13 @@ async function overviewBody() {
   const byCountry = {};
   for (const s of st.list) byCountry[s[2]] = (byCountry[s[2]] || 0) + 1;
   const top = Object.entries(byCountry).sort((a, b) => b[1] - a[1]).slice(0, 8);
-  const codes = new Set(), names = {}, types = {}, used = {};
-  const planes = st.list.filter(s => keep(s[0])).map(s => {
+  const codes = new Set(), names = {}, iata = {}, types = {}, used = {};
+  const row = s => {
     const cs = (s[1] || '').trim(), m = CS_RE.exec(cs), code = m && airlines.has(m[1]) ? m[1] : '';
     let from = '', to = '';
     if (code) {
       codes.add(code); names[code] = airlines.get(code).name;
+      if (airlines.get(code).iata) iata[code] = airlines.get(code).iata;
       const r = routeReady.get(code)?.get(cs);
       if (r) {
         const legs = r.split('-'), a = legs[0], b = legs[legs.length - 1];
@@ -159,11 +160,13 @@ async function overviewBody() {
     if (ac[1]) types[ac[1]] = aircraft.descs.get(ac[1]) || ac[1];
     // [callsign, hex, lat, lng, alt m, km/j, arah, kode maskapai, tipe, registrasi, asal, tujuan, negara registrasi]
     return [cs, s[0], +s[6].toFixed(3), +s[5].toFixed(3), Math.round(s[7] ?? s[13] ?? 0), Math.round((s[9] || 0) * 3.6), Math.round(s[10] || 0), code, ac[1], ac[0], from, to, s[2]];
-  });
+  };
+  const planes = st.list.filter(s => keep(s[0])).map(row);
+  const rest = st.list.filter(s => !keep(s[0])).map(row); // tidak digambar di globe, tapi tetap bisa dicari per nomor penerbangan
   warmRoutes([...codes]);
   const ap = {};
   for (const k of Object.keys(used)) { const a = airports.get(k); ap[k] = [a.name, a.city, a.iata, +a.lat.toFixed(3), +a.lng.toFixed(3)]; }
-  st.body = JSON.stringify({ time: st.time, count: st.list.length, top, planes, airports: ap, airlines: names, types, routesLoading: warming });
+  st.body = JSON.stringify({ time: st.time, count: st.list.length, top, planes, rest, airports: ap, airlines: names, iata, types, routesLoading: warming });
   return st.body;
 }
 

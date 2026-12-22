@@ -76,7 +76,7 @@ const state = { mode: 'overview', selected: null, rotate: !reduceMotion && setti
 
 const MODES = {
   overview: { eyebrow: 'Monitor transportasi global', title: 'Lalu lintas dunia, dalam satu globe.', lede: 'Pesawat live, kapal live, dan cuaca saat ini. Pilih menu untuk fokus ke satu jenis.', pov: { lat: 18, lng: 70, altitude: 1.85 }, cloud: 0.7 },
-  flights: { eyebrow: 'Pesawat', title: 'Pesawat live di seluruh dunia.', lede: 'Ikon adalah posisi asli dari OpenSky, garis adalah rute dari jadwal. Klik pesawat untuk detail, atau cari negara.', pov: { lat: 32, lng: 40, altitude: 1.9 }, cloud: 0.2 },
+  flights: { eyebrow: 'Pesawat', title: 'Pesawat live di seluruh dunia.', lede: 'Ikon adalah posisi asli dari OpenSky, garis adalah rute dari jadwal. Klik pesawat untuk detail, atau cari negara dan nomor penerbangan.', pov: { lat: 32, lng: 40, altitude: 1.9 }, cloud: 0.2 },
   ships: { eyebrow: 'Kapal', title: 'Kapal live di seluruh dunia.', lede: 'Posisi asli dari AIS. Cari perusahaan atau negara bendera, atau klik kapal untuk melihat jejaknya.', pov: { lat: 12, lng: 95, altitude: 1.8 }, cloud: 0.18 },
   weather: { eyebrow: 'Cuaca', title: 'Cuaca dan indeks risiko kota.', lede: 'Indeks 0–100 dari kode cuaca, angin, dan curah hujan Open-Meteo. Makin tinggi, makin berat.', pov: { lat: 20, lng: 20, altitude: 1.95 }, cloud: 0.9 },
 };
@@ -723,6 +723,7 @@ function select(obj, { fromGlobe = false } = {}) {
 }
 function clearSelection() {
   const wasLive = ['live', 'ais', 'plane'].includes(state.selected?.kind);
+  if (state.selected?.kind === 'live') clearFlightQuery();
   state.selected = null;
   if (wasLive) renderLayers();
   refreshMarkerClasses();
@@ -863,20 +864,24 @@ async function loadLive() {
     const res = await fetch('/api/opensky');
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
     const d = await res.json();
-    d.planes = d.planes.map(([cs, hex, lat, lng, altM, kmh, hdg, code, type, reg, from, to, country]) => {
+    const first = !state.live;
+    const make = ([cs, hex, lat, lng, altM, kmh, hdg, code, type, reg, from, to, country]) => {
       const x = { kind: 'live', cs: cs || hex, hex, lat, lng, altM, kmh, hdg, code, type, reg, from, to, country };
       x.airline = d.airlines[code] || (code ? code : 'Bukan maskapai / tidak diketahui');
       x.desc = d.types[type] || type || '';
       x.marker = { kind: 'live', ref: x, lat, lng, alt: 0.03, el: null };
       return x;
-    });
+    };
+    d.planes = d.planes.map(make); d.rest = d.rest.map(make);
+    d.all = [...d.planes, ...d.rest]; // rest = 10% yang tidak digambar, hanya untuk pencarian
     const count = {};
     for (const x of d.planes) if (x.code) count[x.code] = (count[x.code] || 0) + 1;
     topAirlineColor = new Map(Object.entries(count).sort((a, b) => b[1] - a[1]).slice(0, TOP_COLORS.length).map(([c], i) => [c, TOP_COLORS[i]]));
-    for (const x of d.planes) x.color = airlineHue(x.code);
+    for (const x of d.all) x.color = airlineHue(x.code);
     state.live = d; state.liveErr = null;
-    if (state.selected?.kind === 'live' && !state.filter) state.selected = d.planes.find(x => x.hex === state.selected.hex) || state.selected;
+    if (state.selected?.kind === 'live' && !state.filter) state.selected = d.all.find(x => x.hex === state.selected.hex) || state.selected;
     pickPlanes();
+    if (first && state.mode === 'flights' && document.activeElement === search.input) openSearch();
     setBadge('#sOpenSky', true, 'live');
   } catch (e) {
     state.liveErr = location.protocol === 'file:' ? 'Buka lewat "node server.js" supaya proxy OpenSky aktif.' : String(e.message || e);
@@ -1306,6 +1311,7 @@ function setAirline(code) {
 }
 
 function selectLive(x) {
+  clearFlightQuery();
   openPanel();
   state.selected = x; controls.autoRotate = false;
   globe.pointOfView({ lat: x.lat, lng: x.lng, altitude: 1.15 }, reduceMotion ? 0 : 1100);
@@ -1738,9 +1744,47 @@ function resetSearch() {
   search.input.value = '';
   search.clear.hidden = true;
   closeSearch();
-  if (m === 'flights') { $('#searchLabel').textContent = 'Cari negara'; search.input.placeholder = 'Contoh: usa, indonesia, jepang'; }
+  if (m === 'flights') { $('#searchLabel').textContent = 'Cari negara atau nomor penerbangan'; search.input.placeholder = 'Contoh: indonesia, QZ322, GIA'; }
   if (m === 'ships') { $('#searchLabel').textContent = 'Cari perusahaan atau negara bendera'; search.input.placeholder = 'Contoh: maersk, msc, meratus, indonesia'; }
   if (m === 'weather') { $('#searchLabel').textContent = 'Cari negara'; search.input.placeholder = 'Contoh: japan, indonesia, jerman'; }
+}
+// Kotak pencarian tidak boleh menyisakan nomor penerbangan yang sudah tidak dipilih
+function clearFlightQuery() {
+  if (state.mode !== 'flights' || state.filter) return;
+  search.input.value = ''; search.clear.hidden = true;
+}
+// Nomor penerbangan: callsign ICAO (AWQ322) atau kode IATA seperti di tiket (QZ322, QZ 0322), atau angkanya saja (322)
+const flightQuery = q => {
+  const s = q.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return /[A-Z]/.test(s) ? s.replace(/^([A-Z]{3}|[A-Z0-9]{2})0+(?=[1-9])/, '$1') : s;
+};
+function flightOptions(q) {
+  const s = flightQuery(q), L = state.live;
+  // tanpa angka hanya kode ICAO 3 huruf yang dicari, supaya pencarian negara tidak penuh penerbangan
+  if (!L || s.length < 2 || !(/\d/.test(s) || s.length === 3)) return [];
+  const digits = /^\d+$/.test(s), out = [];
+  for (const x of L.all) {
+    if (!x.code) continue;
+    const num = x.cs.slice(3).replace(/^0+(?=.)/, ''), icao = x.code + num, iata = L.iata[x.code] ? L.iata[x.code] + num : '';
+    const exact = s === icao || s === iata || s === num;
+    if (!exact && (digits || !(icao.startsWith(s) || iata.startsWith(s)))) continue;
+    const route = x.from ? `${apCode(L.airports, x.from)} → ${apCode(L.airports, x.to)}` : 'rute tidak diketahui';
+    // akhiran huruf (AIC1QB) adalah callsign khusus, bukan nomor di tiket, jadi tidak ditulis versi IATA-nya
+    out.push({ flight: x, exact, label: x.cs + (iata && /^\d+$/.test(num) ? ` · ${iata}` : ''), sub: `${x.airline} · ${route}` });
+  }
+  return out.sort((a, b) => b.exact - a.exact || a.label.localeCompare(b.label, 'id', { numeric: true }));
+}
+function chooseFlight(x) {
+  if (state.filter) { state.filter = null; updateStageHead(); }
+  selectLive(state.live.all.find(p => p.hex === x.hex) || x); // data bisa sudah diperbarui sejak daftar dibuka
+  search.input.value = x.cs; search.clear.hidden = false;
+}
+function emptySearchText(q) {
+  if (state.mode === 'flights' && /\d/.test(q)) {
+    if (!state.live) return state.liveErr ? 'Data pesawat live tidak tersedia.' : 'Memuat posisi pesawat…';
+    return 'Tidak ada penerbangan itu yang sedang terbang atau terpantau OpenSky. Nomor di tiket kadang berbeda dengan callsign-nya.';
+  }
+  return (state.mode === 'flights' && !state.countries) || (state.mode === 'weather' && !state.wxCountries) || (state.mode === 'ships' && !state.ais) ? 'Memuat daftar…' : 'Tidak ada yang cocok.';
 }
 function searchOptions() {
   if (state.mode === 'flights') return (state.countries || []).map(([en, n]) => {
@@ -1768,12 +1812,14 @@ function openSearch() {
   if (q) {
     const starts = o => o.hay.split(/[\s()·-]+/).some(w => w.startsWith(q));
     opts = opts.filter(o => o.hay.includes(q)).sort((a, b) => starts(b) - starts(a));
+    // penerbangan di atas negara yang hanya kebetulan mengandung hurufnya (sia → SIA21, baru Malaysia)
+    if (state.mode === 'flights') opts.splice(opts.filter(starts).length, 0, ...flightOptions(q));
   }
   search.opts = opts.slice(0, 50);
   search.active = search.opts.length ? 0 : -1;
   search.list.innerHTML = search.opts.length
     ? search.opts.map((o, i) => `<li role="option" id="opt-${i}" class="opt" data-i="${i}" aria-selected="false"><span class="ot">${esc(o.label)}</span><span class="os">${esc(o.sub)}</span></li>`).join('')
-    : `<li class="opt-empty">${(state.mode === 'flights' && !state.countries) || (state.mode === 'weather' && !state.wxCountries) || (state.mode === 'ships' && !state.ais) ? 'Memuat daftar…' : 'Tidak ada yang cocok.'}</li>`;
+    : `<li class="opt-empty">${emptySearchText(q)}</li>`;
   search.list.hidden = false;
   search.input.setAttribute('aria-expanded', 'true');
   setActive(search.active);
@@ -1794,7 +1840,8 @@ function choose(i) {
   search.input.value = o.label;
   search.clear.hidden = false;
   closeSearch();
-  if (state.mode === 'flights') applyCountry(o.key);
+  if (o.flight) chooseFlight(o.flight);
+  else if (state.mode === 'flights') applyCountry(o.key);
   else if (state.mode === 'ships') applyShipFilter(o.key);
   else applyWxCountry(o.key);
 }
