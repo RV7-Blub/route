@@ -8,7 +8,7 @@ Web monitor transportasi global: pesawat live, kapal live, dan cuaca di satu glo
 node server.js
 ```
 
-Lalu buka http://localhost:5200. Server ini juga menjadi proxy untuk OpenSky, karena OpenSky menolak request langsung dari browser (CORS). Kalau `index.html` dibuka langsung tanpa server, globe dan cuaca tetap jalan, hanya data pesawat dan kapal live yang kosong.
+Lalu buka http://localhost:5200. Server ini juga menjadi proxy untuk OpenSky, karena OpenSky menolak request langsung dari browser (CORS). Browser hanya bisa membuka `index.html`, `css/`, dan `js/`. Kalau `index.html` dibuka langsung tanpa server, globe dan cuaca tetap jalan, hanya data pesawat dan kapal live yang kosong.
 
 ## Menu
 
@@ -41,9 +41,9 @@ Klik ikon di globe atau item di daftar untuk fokus dan melihat detail lengkap. T
 
 ## Sumber data
 
-- **OpenSky Network**: posisi pesawat live (ADS-B), anonim ±400 kredit/hari, di-cache 90 detik di `server.js`.
+- **OpenSky Network**: posisi pesawat live (ADS-B), anonim 400 kredit/hari (4 kredit per pengambilan), di-cache 5 menit di `server.js`, atau 10 menit kalau sisa kredit di bawah 100. Kalau OpenSky gagal, data terakhir tetap tampil beserta umurnya.
 - **[Open Waters AIS](https://openwaters.io/ais/)** (termasuk data AISHub & aisstream.io): posisi kapal live, tanpa API key, gratis untuk pemakaian **non-komersial**; syarat tiap sumber berlaku. Dunia diambil dari peta ubin zoom 3 (dijarangkan), Indonesia & sekitarnya diambil penuh. Di-cache 3 menit (`/api/ships`). Klik kapal memuat detail + jejak 24 jam (`/api/ship?mmsi=`). Kapal militer tidak ditampilkan.
-- **VRS standing-data** (CC0): nama maskapai dan rute per callsign, diunduh per maskapai saat dibutuhkan.
+- **VRS standing-data** (CC0): nama maskapai dan rute per callsign, diunduh per maskapai saat dibutuhkan. Rute diperbarui di latar kalau file-nya lebih tua dari 7 hari; unduhan gagal dicoba lagi setelah 10 menit.
 - **OpenFlights** (ODbL): koordinat bandara.
 - **tar1090-db**: tipe dan registrasi pesawat per kode hex ICAO.
 - **GeoNames** (CC BY 4.0): `cities5000` + `admin1CodesASCII` untuk ibukota daerah (kode PPLA/PPLC).

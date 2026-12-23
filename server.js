@@ -14,7 +14,10 @@ const zlib = require('zlib');
 const PORT = process.env.PORT || 5200;
 const ROOT = __dirname;
 const CACHE_DIR = path.join(ROOT, '.cache');
-const STATES_MS = 90 * 1000; // anonim OpenSky ±400 kredit/hari, jadi jangan sering-sering
+// OpenSky anonim: 400 kredit/hari, 4 kredit per pengambilan sedunia
+const STATES_MS = 5 * 60 * 1000, STATES_SLOW_MS = 10 * 60 * 1000; // melambat kalau sisa kredit < LOW_CREDITS
+const LOW_CREDITS = 100;
+const ROUTES_MAX_AGE = 7 * 24 * 60 * 60 * 1000, ROUTES_RETRY_MS = 10 * 60 * 1000;
 const MAX_POINTS = 2500;
 const SHOW_RATIO = 0.9;      // tampilkan 90% pesawat per negara
 const VRS = 'https://raw.githubusercontent.com/vradarserver/standing-data/main';
@@ -41,10 +44,9 @@ function parseCsvLine(line, sep = ',') {
   out.push(cur);
   return out;
 }
-async function download(url, file, { binary = false, optional = false } = {}) {
+async function download(url, file, { binary = false } = {}) {
   if (fs.existsSync(file)) return binary ? fs.readFileSync(file) : fs.readFileSync(file, 'utf8');
   const res = await fetch(url, { headers: { 'User-Agent': 'route-student-project' }, signal: AbortSignal.timeout(90000) });
-  if (res.status === 404 && optional) { fs.writeFileSync(file, ''); return binary ? Buffer.alloc(0) : ''; }
   if (!res.ok) throw new Error(`HTTP ${res.status} ${url}`);
   const buf = Buffer.from(await res.arrayBuffer());
   fs.writeFileSync(file, buf);
@@ -90,22 +92,40 @@ const loadAircraft = once(async () => {
   return { map, descs };
 });
 
-const routeCache = new Map(); // kode maskapai → Map(callsign → "ICAO-ICAO")
+// Jadwal per maskapai: file di .cache/routes/ dipakai langsung; yang lebih tua dari 7 hari diperbarui di latar.
+// Unduhan gagal tidak dianggap "tidak punya rute": file lama tetap dipakai dan dicoba lagi 10 menit kemudian.
+const routeCache = new Map(); // kode maskapai → { map: Map(callsign → "ICAO-ICAO") | null, checkAt, pending }
+function parseRoutes(txt) {
+  const m = new Map();
+  for (const line of txt.replace(/^\uFEFF/, '').split(/\r?\n/).slice(1)) {
+    const f = line.split(',');
+    if (f[0] && f[4]) m.set(f[0], f[4]);
+  }
+  return m;
+}
+async function fetchRoutes(code, file) {
+  const res = await fetch(`${VRS}/routes/schema-01/${code[0]}/${code}-all.csv`, { headers: { 'User-Agent': 'route-student-project' }, signal: AbortSignal.timeout(90000) });
+  if (!res.ok && res.status !== 404) throw new Error('HTTP ' + res.status);
+  const txt = res.ok ? await res.text() : ''; // 404 = maskapai ini memang tidak punya jadwal
+  fs.writeFileSync(file, txt);
+  return parseRoutes(txt);
+}
 async function airlineRoutes(code) {
-  if (routeCache.has(code)) return routeCache.get(code);
-  const p = (async () => {
-    const file = path.join(CACHE_DIR, 'routes', code + '.csv');
-    let txt = '';
-    try { txt = await download(`${VRS}/routes/schema-01/${code[0]}/${code}-all.csv`, file, { optional: true }); } catch { txt = ''; }
-    const m = new Map();
-    for (const line of txt.replace(/^﻿/, '').split(/\r?\n/).slice(1)) {
-      const f = line.split(',');
-      if (f[0] && f[4]) m.set(f[0], f[4]);
-    }
-    return m;
-  })();
-  routeCache.set(code, p);
-  return p;
+  const file = path.join(CACHE_DIR, 'routes', code + '.csv');
+  let r = routeCache.get(code);
+  if (!r) {
+    r = { map: null, checkAt: 0, pending: null };
+    try { r.checkAt = fs.statSync(file).mtimeMs + ROUTES_MAX_AGE; r.map = parseRoutes(fs.readFileSync(file, 'utf8')); } catch { r.checkAt = 0; }
+    routeCache.set(code, r);
+  }
+  if (Date.now() >= r.checkAt && !r.pending) {
+    r.pending = fetchRoutes(code, file)
+      .then(m => { r.map = m; r.checkAt = Date.now() + ROUTES_MAX_AGE; })
+      .catch(e => { r.checkAt = Date.now() + ROUTES_RETRY_MS; console.error(`Jadwal ${code} gagal diunduh:`, e.message); })
+      .finally(() => { r.pending = null; });
+  }
+  if (!r.map && r.pending) await r.pending;
+  return r.map || new Map();
 }
 async function mapLimit(items, n, fn) {
   const out = []; let i = 0;
@@ -114,25 +134,44 @@ async function mapLimit(items, n, fn) {
 }
 
 /* ---------------- OpenSky ---------------- */
-let states = { at: 0, time: 0, list: [], body: null };
+let states = { time: 0, list: [], body: null, countries: null, stale: false };
+let statesNext = 0, statesPending = null, statesError = null; // statesNext = paling cepat boleh menghubungi OpenSky lagi
+async function fetchStates() {
+  let left = NaN;
+  try {
+    const res = await fetch('https://opensky-network.org/api/states/all', { headers: { 'User-Agent': 'route-student-project' }, signal: AbortSignal.timeout(25000) });
+    left = parseInt(res.headers.get('x-rate-limit-remaining'), 10);
+    if (!res.ok) throw new Error('OpenSky HTTP ' + res.status);
+    const json = await res.json();
+    const list = (json.states || []).filter(s => s[5] != null && s[6] != null && !s[8]); // ada posisi & sedang terbang
+    if (!list.length) throw new Error('OpenSky mengirim data kosong');
+    states = { time: json.time, list, body: null, countries: null, stale: false };
+    statesError = null;
+  } catch (e) {
+    statesError = e;
+    if (!states.stale) { states.stale = true; states.body = null; }
+    console.error('OpenSky gagal:', e.message);
+  }
+  statesNext = Date.now() + (left < LOW_CREDITS ? STATES_SLOW_MS : STATES_MS);
+}
+// Gagal pun menunggu jeda yang sama; sementara itu data terakhir tetap dikirim (stale: true)
 async function getStates() {
-  if (states.list.length && Date.now() - states.at < STATES_MS) return states;
-  const res = await fetch('https://opensky-network.org/api/states/all', { headers: { 'User-Agent': 'route-student-project' }, signal: AbortSignal.timeout(25000) });
-  if (!res.ok) throw new Error('OpenSky HTTP ' + res.status);
-  const json = await res.json();
-  const list = (json.states || []).filter(s => s[5] != null && s[6] != null && !s[8]); // ada posisi & sedang terbang
-  states = { at: Date.now(), time: json.time, list, body: null, countries: null };
+  if (Date.now() >= statesNext) await (statesPending ||= fetchStates().finally(() => { statesPending = null; }));
+  if (!states.list.length) throw statesError || new Error('OpenSky tidak tersedia');
   return states;
 }
 // rute maskapai yang sudah siap; yang belum diunduh di latar, lalu ikut di pembaruan berikutnya
 const routeReady = new Map();
 let warming = false;
 function warmRoutes(codes) {
-  const todo = codes.filter(c => !routeReady.has(c));
-  if (!todo.length || warming) return;
+  if (warming) return;
   warming = true;
-  mapLimit(todo, 6, async c => { try { routeReady.set(c, await airlineRoutes(c)); } catch { routeReady.set(c, new Map()); } })
-    .finally(() => { warming = false; states.body = null; });
+  let changed = codes.some(c => !routeReady.has(c));
+  mapLimit(codes, 6, async c => {
+    const m = await airlineRoutes(c);
+    if (routeReady.get(c) !== m && (m.size || routeReady.get(c)?.size)) changed = true;
+    routeReady.set(c, m);
+  }).finally(() => { warming = false; if (changed) states.body = null; });
 }
 
 // Seluruh dunia: 90% pesawat yang sedang terbang (sampel stabil per kode hex) + rute dari jadwal
@@ -163,10 +202,11 @@ async function overviewBody() {
   };
   const planes = st.list.filter(s => keep(s[0])).map(row);
   const rest = st.list.filter(s => !keep(s[0])).map(row); // tidak digambar di globe, tapi tetap bisa dicari per nomor penerbangan
+  const routesLoading = [...codes].some(c => !routeReady.has(c));
   warmRoutes([...codes]);
   const ap = {};
   for (const k of Object.keys(used)) { const a = airports.get(k); ap[k] = [a.name, a.city, a.iata, +a.lat.toFixed(3), +a.lng.toFixed(3)]; }
-  st.body = JSON.stringify({ time: st.time, count: st.list.length, top, planes, rest, airports: ap, airlines: names, iata, types, routesLoading: warming });
+  st.body = JSON.stringify({ time: st.time, count: st.list.length, stale: st.stale, top, planes, rest, airports: ap, airlines: names, iata, types, routesLoading });
   return st.body;
 }
 
@@ -628,7 +668,9 @@ function sendJson(res, status, body) {
   res.end(typeof body === 'string' ? body : JSON.stringify(body));
 }
 http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://localhost');
+  let url, pathname;
+  try { url = new URL(req.url, 'http://localhost'); pathname = decodeURIComponent(url.pathname); }
+  catch { res.writeHead(400); return res.end('Bad request'); }
   try {
     if (url.pathname === '/api/opensky') return sendJson(res, 200, await overviewBody());
     if (url.pathname === '/api/ships') return sendJson(res, 200, await shipsBody());
@@ -670,9 +712,10 @@ http.createServer(async (req, res) => {
     console.error(e);
     return sendJson(res, 502, { error: String(e.message || e) });
   }
-  let file = path.normalize(path.join(ROOT, decodeURIComponent(url.pathname)));
-  if (!file.startsWith(ROOT) || file.startsWith(CACHE_DIR)) { res.writeHead(403); return res.end(); }
-  if (url.pathname === '/') file = path.join(ROOT, 'index.html');
+  // hanya halaman, css/, dan js/ yang boleh dibuka browser (bukan .git, .cache, server.js, dll.)
+  const file = path.join(ROOT, pathname === '/' ? 'index.html' : pathname);
+  const allowed = file === path.join(ROOT, 'index.html') || ['css', 'js'].some(d => file.startsWith(path.join(ROOT, d) + path.sep));
+  if (!allowed || pathname.includes('\0')) { res.writeHead(404); return res.end('Not found'); }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404); return res.end('Not found'); }
     res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });

@@ -59,6 +59,7 @@ const EARTH_KM = 6371;
 const nf = new Intl.NumberFormat('id-ID');
 const fmtNum = n => nf.format(Math.round(n));
 const fmtDur = h => { const m = Math.max(0, Math.round(h * 60)); return `${Math.floor(m / 60)} j ${m % 60} m`; };
+const fmtAge = ms => { const m = Math.max(1, Math.round((Date.now() - ms) / 60000)); return m < 60 ? `${m} menit lalu` : `${Math.floor(m / 60)} jam ${m % 60} menit lalu`; };
 const fmtTime = ms => new Date(ms).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) + ' UTC';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const norm = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -745,7 +746,7 @@ function renderPanel() {
   if (state.filter?.type === 'wxcountry') return renderWxCountryPanel();
   if (isShipFilter(state.filter)) return renderShipFilterPanel();
   const m = state.mode;
-  const titles = { overview: ['Sorotan', 'Kondisi saat ini. Klik untuk fokus.'], flights: ['Pesawat live', 'Posisi asli dari OpenSky, diperbarui tiap 2 menit.'], ships: ['Kapal live', 'Posisi asli dari AIS, diperbarui tiap 3 menit.'], weather: ['Cuaca kota', `${cities.length} kota, diurutkan dari indeks tertinggi.`] };
+  const titles = { overview: ['Sorotan', 'Kondisi saat ini. Klik untuk fokus.'], flights: ['Pesawat live', 'Posisi asli dari OpenSky, diperbarui tiap 5–10 menit.'], ships: ['Kapal live', 'Posisi asli dari AIS, diperbarui tiap 3 menit.'], weather: ['Cuaca kota', `${cities.length} kota, diurutkan dari indeks tertinggi.`] };
   $('#panelTitle').textContent = titles[m][0];
   $('#panelSub').textContent = titles[m][1];
   renderDetail();
@@ -818,7 +819,7 @@ function renderKpis() {
   $('#kShipsSub').textContent = state.ais ? 'AIS · Open Waters' : state.aisErr ? 'data tidak tersedia' : 'memuat AIS';
   if (state.live) {
     $('#kLive').textContent = fmtNum(state.live.count);
-    $('#kLiveSub').textContent = `OpenSky · ${fmtTime(state.live.time * 1000)}`;
+    $('#kLiveSub').textContent = state.live.stale || state.liveErr ? `data ${fmtAge(state.live.time * 1000)}` : `OpenSky · ${fmtTime(state.live.time * 1000)}`;
   }
   const ready = cities.filter(c => c.idx != null);
   if (ready.length) {
@@ -882,7 +883,7 @@ async function loadLive() {
     if (state.selected?.kind === 'live' && !state.filter) state.selected = d.all.find(x => x.hex === state.selected.hex) || state.selected;
     pickPlanes();
     if (first && state.mode === 'flights' && document.activeElement === search.input) openSearch();
-    setBadge('#sOpenSky', true, 'live');
+    setBadge('#sOpenSky', !d.stale, d.stale ? 'data lama' : 'live');
   } catch (e) {
     state.liveErr = location.protocol === 'file:' ? 'Buka lewat "node server.js" supaya proxy OpenSky aktif.' : String(e.message || e);
     setBadge('#sOpenSky', false, 'offline');
